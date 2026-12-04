@@ -6,6 +6,10 @@
     TimeProvider for display-only values (design D11) - never for a punch.
   -->
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\AttendanceManagement.Application\AttendanceManagement.Application.csproj" />
     <ProjectReference Include="..\AttendanceManagement.Infrastructure\AttendanceManagement.Infrastructure.csproj" />
   </ItemGroup>
