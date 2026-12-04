@@ -1,0 +1,11 @@
+<Project>
+  <!--
+    Projects that set <BanSystemClock>true</BanSystemClock> may not read the system clock.
+    Punch times must come only from the external Europe/Zurich time API (IZurichTimeSource).
+    Any use of a symbol in BannedSymbols.txt raises RS0030, which TreatWarningsAsErrors turns into a build error.
+  -->
+  <ItemGroup Condition="'$(BanSystemClock)' == 'true'">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" Link="BannedSymbols.txt" />
+  </ItemGroup>
+</Project>

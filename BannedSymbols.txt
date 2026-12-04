@@ -1,0 +1,6 @@
+P:System.DateTime.Now;Punch times come only from IZurichTimeSource (external Europe/Zurich time API). See CLAUDE.md.
+P:System.DateTime.UtcNow;Punch times come only from IZurichTimeSource (external Europe/Zurich time API). See CLAUDE.md.
+P:System.DateTime.Today;Punch times come only from IZurichTimeSource (external Europe/Zurich time API). See CLAUDE.md.
+P:System.DateTimeOffset.Now;Punch times come only from IZurichTimeSource (external Europe/Zurich time API). See CLAUDE.md.
+P:System.DateTimeOffset.UtcNow;Punch times come only from IZurichTimeSource (external Europe/Zurich time API). See CLAUDE.md.
+P:System.TimeProvider.System;The system clock is allowed only in the Api layer, for display-only values (design D11). See CLAUDE.md.
