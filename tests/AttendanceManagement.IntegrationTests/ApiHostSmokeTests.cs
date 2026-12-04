@@ -10,8 +10,11 @@ public class ApiHostSmokeTests(ApiFactory factory) : IClassFixture<ApiFactory>
     {
         using var client = factory.CreateClient();
 
-        using var response = await client.GetAsync("/this-route-does-not-exist");
+        using var anonymous = await client.GetAsync("/this-route-does-not-exist");
+        using var live = await client.GetAsync("/health/live");
 
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        // The fallback policy protects everything by default, unknown routes included.
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
     }
 }
