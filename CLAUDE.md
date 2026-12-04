@@ -12,7 +12,15 @@ dotnet build                      # warnings are errors (Directory.Build.props)
 dotnet test                       # unit + integration tests
 docker compose up -d              # local SQL Server (Docker Desktop, Rosetta on Apple Silicon)
 docker compose ps                 # wait for "healthy" before running the API or integration tests
+dotnet run --project src/AttendanceManagement.Api   # Development: migrates + seeds the local DB on startup
+dotnet tool restore               # local tools (dotnet-ef)
+dotnet ef migrations add <Name> -p src/AttendanceManagement.Infrastructure -s src/AttendanceManagement.Infrastructure -o Persistence/Migrations
 ```
+
+- **Docker on this Mac:** the `docker` CLI may not be on PATH. Use `/Applications/Docker.app/Contents/Resources/bin/docker`.
+- **SQL Server needs Rosetta:** it requires Docker Desktop's Apple Virtualization framework with Rosetta enabled. Under the default Docker VMM it segfaults (exit code 139).
+- **Integration tests:** they create and drop their own database. Never point them at the development database.
+- **Schema changes:** each one needs a migration. `SchemaTests` fails if the model has changes that aren't in a migration.
 
 The SDK is pinned in `global.json` (10.0.x). The target framework is set once in `Directory.Build.props`; don't set it per project.
 
@@ -81,7 +89,9 @@ Each rule below was decided with the developer. Changing one needs their explici
 
 ### Tenant isolation
 - **Tenant id source:** the tenant id comes **only** from the authenticated `tenant_id` claim (`ITenantContext`). It never comes from the route, query, body or headers.
-- **Query filters:** every tenant-owned entity has an EF global query filter on `TenantId`. `IgnoreQueryFilters()` is allowed only in seeding and the sign-in lookup, with a comment.
+- **Query filters:** every tenant-owned entity (`ITenantOwned`: `Employee`, `Shift`) has an EF global query filter on `TenantId`. Without a tenant, the filter matches nothing. `IgnoreQueryFilters()` is allowed only in seeding and tests, with a comment.
+- **`ApplicationUser` (Identity) is not query-filtered.** Sign-in must find a user by email before any tenant is known. Users are reached through `Employee` (filtered), and the composite FK `(TenantId, UserId)` keeps users and employees in the same tenant.
+- **Write guard:** `TenantWriteGuardInterceptor` refuses to write tenant-owned rows of another tenant or without a tenant, to change a `TenantId`, or to delete tenant-owned rows. `Tenant` rows can only be written in the system scope (seeding).
 - **DTOs:** request and response DTOs never contain `TenantId`. `TenantId` is set server-side.
 - **Composite FKs:** they include `TenantId`, so cross-tenant references are impossible in the DB.
 - **Other tenants' resources:** a lookup of another tenant's resource returns **404**, not 403.
