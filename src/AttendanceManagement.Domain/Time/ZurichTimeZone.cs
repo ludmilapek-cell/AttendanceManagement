@@ -15,4 +15,14 @@ public static class ZurichTimeZone
 
     /// <summary>The UTC offset that Zurich uses at the given instant.</summary>
     public static TimeSpan OffsetAt(DateTimeOffset instant) => Info.GetUtcOffset(instant);
+
+    /// <summary>
+    /// The instant at which the given Zurich calendar day starts (00:00 local time, with that day's offset).
+    /// Zurich changes clocks at 02:00/03:00, so local midnight always exists exactly once.
+    /// </summary>
+    public static DateTimeOffset StartOfDay(DateOnly date)
+    {
+        var localMidnight = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+        return new DateTimeOffset(localMidnight, Info.GetUtcOffset(localMidnight));
+    }
 }

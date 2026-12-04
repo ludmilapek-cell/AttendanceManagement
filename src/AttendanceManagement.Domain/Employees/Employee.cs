@@ -35,6 +35,12 @@ public sealed class Employee : ITenantOwned
         IsActive = true,
     };
 
+    /// <summary>Validates and normalises employee details without creating an employee.</summary>
+    /// <exception cref="ArgumentException">A value is invalid; <see cref="ArgumentException.ParamName"/> names it.</exception>
+    public static (string DisplayName, string? EmployeeNumber) ValidateDetails(string displayName, string? employeeNumber) =>
+        (Guard.RequiredText(displayName, DisplayNameMaxLength, nameof(displayName)),
+         Guard.OptionalText(employeeNumber, EmployeeNumberMaxLength, nameof(employeeNumber)));
+
     public void UpdateDetails(string displayName, string? employeeNumber)
     {
         DisplayName = Guard.RequiredText(displayName, DisplayNameMaxLength, nameof(displayName));

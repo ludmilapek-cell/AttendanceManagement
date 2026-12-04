@@ -1,4 +1,6 @@
 using AttendanceManagement.Application.Attendance;
+using AttendanceManagement.Infrastructure.Accounts;
+using AttendanceManagement.Infrastructure.Employees;
 using AttendanceManagement.Application.Employees;
 using AttendanceManagement.Application.Tenancy;
 using AttendanceManagement.Infrastructure.Persistence.Identity;
@@ -42,10 +44,14 @@ public static class PersistenceServiceCollectionExtensions
                 options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
             })
             .AddRoles<IdentityRole<Guid>>()
-            .AddEntityFrameworkStores<AttendanceDbContext>();
+            .AddEntityFrameworkStores<AttendanceDbContext>()
+            .AddClaimsPrincipalFactory<AppClaimsPrincipalFactory>();
 
         services.AddScoped<IShiftRepository, ShiftRepository>();
         services.AddScoped<IEmployeeRepository, EmployeeRepository>();
+        services.AddScoped<IEmployeeDirectory, EmployeeDirectory>();
+        services.AddScoped<IEmployeeAccounts, EmployeeAccounts>();
+        services.AddScoped<AccountReader>();
 
         return services;
     }

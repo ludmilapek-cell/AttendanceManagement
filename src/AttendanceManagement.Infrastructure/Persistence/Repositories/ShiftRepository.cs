@@ -14,6 +14,9 @@ internal sealed class ShiftRepository(AttendanceDbContext db) : IShiftRepository
     public Task<Shift?> FindOpenAsync(Guid employeeId, CancellationToken cancellationToken) =>
         db.Shifts.SingleOrDefaultAsync(s => s.EmployeeId == employeeId && s.ClockOutAt == null, cancellationToken);
 
+    public Task<Shift?> FindAsync(Guid shiftId, CancellationToken cancellationToken) =>
+        db.Shifts.AsNoTracking().SingleOrDefaultAsync(s => s.Id == shiftId, cancellationToken);
+
     public Task<Shift?> FindLatestAsync(Guid employeeId, CancellationToken cancellationToken) =>
         db.Shifts.AsNoTracking()
             .Where(s => s.EmployeeId == employeeId)

@@ -11,6 +11,9 @@ public interface IShiftRepository
     /// <summary>The employee's open shift, tracked for a later <see cref="SaveClosedShiftAsync"/>.</summary>
     Task<Shift?> FindOpenAsync(Guid employeeId, CancellationToken cancellationToken);
 
+    /// <summary>A shift of the current tenant by id, read-only.</summary>
+    Task<Shift?> FindAsync(Guid shiftId, CancellationToken cancellationToken);
+
     /// <summary>The employee's most recent shift (open or closed), read-only.</summary>
     Task<Shift?> FindLatestAsync(Guid employeeId, CancellationToken cancellationToken);
 

@@ -3,6 +3,7 @@ using AttendanceManagement.Domain.Attendance;
 using AttendanceManagement.Domain.Employees;
 using AttendanceManagement.Domain.Tenancy;
 using AttendanceManagement.Infrastructure.Persistence.Identity;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
@@ -15,8 +16,11 @@ namespace AttendanceManagement.Infrastructure.Persistence;
 /// nothing, so a missing tenant fails closed.
 /// </summary>
 public sealed class AttendanceDbContext(DbContextOptions<AttendanceDbContext> options, ITenantContext tenantContext)
-    : IdentityDbContext<ApplicationUser, IdentityRole<Guid>, Guid>(options)
+    : IdentityDbContext<ApplicationUser, IdentityRole<Guid>, Guid>(options), IDataProtectionKeyContext
 {
+    /// <summary>ASP.NET Core Data Protection keys (auth cookies), shared by all API instances.</summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
+
     public DbSet<Tenant> Tenants => Set<Tenant>();
 
     public DbSet<Employee> Employees => Set<Employee>();
