@@ -459,7 +459,11 @@ Shared request pipeline:
   - **Never** employee ids, names or emails here; the time client doesn't know who is punching.
   - Default HttpClient header logging is reduced to path and status (`RedactLoggedHeaders` for all headers).
 - **Retry-After:** when the circuit is open, the 503 carries `Retry-After` equal to the remaining break duration, rounded up. Otherwise it is a short default of 5 s.
-- **Provider choice:** a spike during implementation confirms a free HTTPS provider that returns an unambiguous instant. The candidates are worldtimeapi.org and timeapi.io. `ProviderName` is stored as `ClockInSource`/`ClockOutSource`.
+- **Provider choice:** **timeapi.io**, decided by a trial on 2026-12-04.
+  - **Endpoint:** `GET https://timeapi.io/api/timezone/zone?timeZone=Europe%2FZurich`. It returns `currentLocalTime` plus an explicit `currentUtcOffset`, so the instant is unambiguous even in the repeated hour when clocks fall back. `isDayLightSavingActive` is cross-checked against the offset.
+  - **worldtimeapi.org was rejected:** it reset every connection during the trial.
+  - **timeapi.io's reliability:** it answered in about 0.3–1.2 s, but returned a 502 roughly once in five calls, and a live check also saw a 2 s attempt timeout followed by a successful retry. This confirms the retry policy is needed. It is also a known limitation of a free provider with no service-level agreement.
+  - **Logging:** Polly's built-in logging category is set to `Critical` in `appsettings.json`, because it writes full stack traces for every timeout and retry. Our own `LoggerMessage` events 1001–1006 cover every attempt, circuit transition and final failure, without personal data. Polly's metrics are unaffected.
 
 ## 9. Frontend design (brief)
 

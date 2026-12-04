@@ -6,6 +6,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\AttendanceManagement.Application\AttendanceManagement.Application.csproj" />
     <ProjectReference Include="..\AttendanceManagement.Domain\AttendanceManagement.Domain.csproj" />
   </ItemGroup>
