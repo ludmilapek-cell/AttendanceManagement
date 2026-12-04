@@ -13,13 +13,13 @@ This is the detailed design of the layered modular monolith: ASP.NET Core, EF Co
 - tenant isolation
 - authentication and authorization
 - API contracts
-- the Clock In and Clock Out flows, including concurrency, idempotency, time-provider failures and transaction boundaries
+- the Clock In and Clock Out flows, including concurrency, retries (idempotency), time-provider failures and transaction boundaries
 
 Significant decisions are numbered **D1 to D14**, and each one states its trade-offs.
 
 **Deliberate refinements of the analysis:**
 - The 2-project layout becomes **4 layered projects** (D1).
-- The **Idempotency-Key** moves from "future" into the MVP and is enforced by the database (D6).
+- **Idempotency keys stay deferred**, as in the analysis. This was decided on 2026-12-04, after weighing both options (D6). The MVP relies on database constraints plus informative 409 responses, and the ready key design is kept in D6 for later.
 
 **Unchanged constraints from analysis section 7 (time-API failure policy):**
 - Typed HttpClient with resilience: 2 s attempt timeout, up to 2 retries with exponential backoff and jitter, 8 s total, and a circuit breaker.
@@ -54,7 +54,7 @@ Inside the process the code is split into **layers**: Domain, Application, Infra
 
 | Project | References | Contains |
 |---|---|---|
-| `AttendanceManagement.Domain` (existing lib, renamed) | none | Entities (`Tenant`, `Employee`, `Shift`), value objects (`ZurichTimestamp`, `IdempotencyKey`), domain errors. No EF, no ASP.NET. |
+| `AttendanceManagement.Domain` (existing lib, renamed) | none | Entities (`Tenant`, `Employee`, `Shift`), value objects (`ZurichTimestamp`), domain errors. No EF, no ASP.NET. |
 | `AttendanceManagement.Application` | Domain | Use cases per module (`ClockIn`, `ClockOut`, `GetAttendanceStatus`, `ListShifts`, `CreateEmployee`, `DeactivateEmployee`, …), result types, and **ports**: `IZurichTimeSource`, `ITenantContext`, `ICurrentUser`, `IShiftRepository`, `IEmployeeRepository`, `IUserAccountService` |
 | `AttendanceManagement.Infrastructure` | Application, Domain | `AttendanceDbContext` (EF Core, SQL Server), entity configurations, migrations, repositories (translate SQL errors to results), Identity stores, `ExternalZurichTimeClient` with resilience pipeline and options, dev seeding |
 | `AttendanceManagement.Api` | Application, Infrastructure | `Program.cs` (DI wiring), minimal-API endpoint groups, cookie auth and policies, tenant-context middleware, exception handler that maps to ProblemDetails, rate limiter, health checks, CSRF header check |
@@ -76,7 +76,7 @@ Cross-cutting settings:
 - *Cost:* some interface and DTO mapping boilerplate. It is accepted.
 
 **D2: Application talks to persistence through narrow repositories, not an `IAppDbContext`.**
-- *Chosen:* a few intent-revealing methods, such as `IShiftRepository.AddOpenShiftAsync(…)` returning `AddShiftResult.{Added, OpenShiftExists, DuplicateRequest}`.
+- *Chosen:* a few intent-revealing methods, such as `IShiftRepository.AddOpenShiftAsync(…)` returning `AddShiftResult.{Added, OpenShiftExists}`.
   - The SQL-specific translation stays in Infrastructure: unique-violation errors 2601 and 2627 are mapped by index name, and CHECK violation 547 is mapped too.
   - Application stays free of SqlClient and EF.
 - *Alternative:* expose `DbSet`s through `IAppDbContext`. That means less code, but EF leaks into Application, and `DbUpdateException` handling gets scattered across use cases.
@@ -103,11 +103,11 @@ Every id is a `Guid`. EF Core generates sequential GUIDs client-side for SQL Ser
 
 **`Shift`**: one work period. It is the **aggregate that holds the attendance invariants**.
 - `Id`, `TenantId`, `EmployeeId`.
-- `ClockInAt` (`DateTimeOffset`, Zurich offset as reported), `ClockInSource` (provider name), `ClockInRequestId` (`Guid`, the idempotency key).
-- `ClockOutAt?`, `ClockOutSource?`, `ClockOutRequestId?`.
+- `ClockInAt` (`DateTimeOffset`, Zurich offset as reported), `ClockInSource` (provider name).
+- `ClockOutAt?`, `ClockOutSource?`.
 - `RowVersion` (`byte[]`, optimistic concurrency token).
-- Factory: `Shift.Open(tenantId, employeeId, ZurichTimestamp at, IdempotencyKey key)`.
-- `Close(ZurichTimestamp at, IdempotencyKey key)`:
+- Factory: `Shift.Open(tenantId, employeeId, ZurichTimestamp at)`.
+- `Close(ZurichTimestamp at)`:
   - It returns `CloseResult.{Closed, AlreadyClosed, ClockOutBeforeClockIn}`.
   - It never clamps or adjusts a timestamp.
 - Derived values: `IsOpen`, and `Duration` as `ClockOutAt − ClockInAt`, a difference between instants that is DST-safe.
@@ -159,14 +159,12 @@ Settings for every table:
 **`Shifts`**
 - `PK_Shifts (Id)`
 - `FK_Shifts_Employees (TenantId, EmployeeId) → Employees(TenantId, Id)`. **A shift can't cross tenants** (analysis invariant 3).
-- `ClockInAt datetimeoffset(7) NOT NULL`, `ClockInSource varchar(64) NOT NULL`, `ClockInRequestId uniqueidentifier NOT NULL`
-- `ClockOutAt datetimeoffset(7) NULL`, `ClockOutSource varchar(64) NULL`, `ClockOutRequestId uniqueidentifier NULL`
+- `ClockInAt datetimeoffset(7) NOT NULL`, `ClockInSource varchar(64) NOT NULL`
+- `ClockOutAt datetimeoffset(7) NULL`, `ClockOutSource varchar(64) NULL`
 - `RowVersion rowversion`
 - `UX_Shifts_OpenPerEmployee UNIQUE (TenantId, EmployeeId) WHERE ClockOutAt IS NULL`: **at most one open shift** (analysis invariant 1)
-- `UX_Shifts_ClockInRequest UNIQUE (TenantId, EmployeeId, ClockInRequestId)`: clock-in idempotency
-- `UX_Shifts_ClockOutRequest UNIQUE (TenantId, EmployeeId, ClockOutRequestId) WHERE ClockOutRequestId IS NOT NULL`: clock-out idempotency
 - `CK_Shifts_ClockOutAfterClockIn CHECK (ClockOutAt IS NULL OR ClockOutAt >= ClockInAt)`
-- `CK_Shifts_ClockOutComplete CHECK ((ClockOutAt IS NULL AND ClockOutSource IS NULL AND ClockOutRequestId IS NULL) OR (ClockOutAt IS NOT NULL AND ClockOutSource IS NOT NULL AND ClockOutRequestId IS NOT NULL))`
+- `CK_Shifts_ClockOutComplete CHECK ((ClockOutAt IS NULL AND ClockOutSource IS NULL) OR (ClockOutAt IS NOT NULL AND ClockOutSource IS NOT NULL))`
 - `IX_Shifts_Employee_ClockIn (TenantId, EmployeeId, ClockInAt DESC)`: employee history, status and per-employee admin filter
 - `IX_Shifts_Tenant_ClockIn (TenantId, ClockInAt) INCLUDE (EmployeeId, ClockOutAt)`: admin range reports
 
@@ -175,21 +173,52 @@ Database-level notes:
 - **Recommended DB setting:** `READ_COMMITTED_SNAPSHOT ON`. Readers don't block the writers of punches. It is the default on Azure SQL. It is set by a dev setup script, not a migration, because `ALTER DATABASE` can't run inside the migration transaction.
 - `DataProtectionKeys` table (EF key store): auth-cookie keys are shared across instances from day one, at the cost of one table.
 
-**D6: idempotency keys stored on the `Shift` row, not in a generic idempotency table.**
-- *Chosen:* the key is stored on the row it created.
-  - The DB enforces it through the unique indexes above.
-  - A replay is a simple lookup.
-  - It is atomic with the punch itself, with no second write and no expiry job.
-  - Scoping keys per `(TenantId, EmployeeId)` means one user can never replay another user's result.
-- *Alternative:* a generic `IdempotencyRecords(Key, RequestHash, ResponseBody, Status, ExpiresAt)` table with middleware.
-  - It is reusable for every endpoint, and it replays byte-identical responses.
-  - But it is an extra write per request and needs a transaction across two tables and a cleanup job.
-  - It also needs in-flight locking so concurrent duplicates don't both execute.
-  - That is overkill for two endpoints.
-- *Alternative:* no keys, relying on state-based 409s.
-  - It is the simplest option.
-  - But a retry after a lost response gets "409 already clocked in" instead of success. Worse, a retried clock-out could land **after** a genuine new clock-in and close the wrong shift.
-  - The keys remove that ambiguity.
+**D6: no idempotency keys in the MVP. Retries are made safe by database constraints and informative 409 responses.**
+
+*Decided on 2026-12-04, after weighing both options with the developer.*
+
+**What protects the data without keys:**
+
+| Situation | Outcome |
+|---|---|
+| Double click, two tabs or a retried clock-in | `UX_Shifts_OpenPerEmployee` allows only one open shift. The second request gets `409 already_clocked_in`. |
+| Two clock-outs at once | The rowversion check lets exactly one request close the shift. The other gets `409 not_clocked_in`. |
+| Time-provider failure | Nothing is written, so a retry is always safe. |
+
+A duplicate or corrupted shift is therefore impossible. That is the integrity payroll depends on.
+
+**What keys would add:** the right *response* to a retry.
+- Without keys, a clock-in whose response was lost on the network gets "already clocked in" when retried, instead of "clocked in at 08:01".
+- This is mitigated by **informative 409s**:
+  - `already_clocked_in` returns the `openShift`.
+  - `not_clocked_in` returns the `lastShift`.
+  - The SPA treats these as reconciliation: it shows the current state and refreshes the status.
+
+**Remaining edge case, accepted:**
+- Suppose a clock-out's response is lost and an *automatic* retry arrives after a new clock-in. That retry would close the new shift.
+- The SPA therefore does **no automatic retries** on punch endpoints. The button is disabled while a request is pending, and the employee retries manually after seeing the current state. A manual click is always an intentional punch.
+
+**Why defer:**
+- Integrity is already guaranteed.
+- Keys cost about half a day of a 3-day schedule, for 2 columns, 2 indexes, header validation, replay and concurrent-duplicate branches, a cross-operation reuse check, client retry logic and about 6 tests.
+- Fewer states make the flow easier to reason about and change.
+
+**When to add keys:** a client with automatic or offline retries, such as a mobile app, a kiosk, or third-party integrations through the API.
+
+**Ready design for that moment:**
+- Store the key on the `Shift` row as `ClockInRequestId` and `ClockOutRequestId`.
+- Enforce it with unique indexes `(TenantId, EmployeeId, ClockInRequestId)` and `(…, ClockOutRequestId) WHERE NOT NULL`.
+- Require an `Idempotency-Key` header on the punch endpoints.
+- A replay returns the original shift without calling the time provider.
+- A key reused across operations gets `409 idempotency_key_reused`.
+- It is additive: no breaking change for existing clients if the header is introduced as optional first.
+
+**Alternatives considered:**
+
+| Alternative | Pros | Cons |
+|---|---|---|
+| Keys on the Shift row now | Correct retry responses; safe automatic retries | Time and complexity, as above |
+| Generic `IdempotencyRecords` table with middleware | Reusable for any endpoint; byte-identical replays | Extra write, a 2-table transaction, a cleanup job and in-flight locking. Overkill for two endpoints. |
 
 ## 4. Tenant isolation
 
@@ -244,7 +273,6 @@ Other rules:
   - `SameSite=Strict`.
   - No CORS policy: in dev the SPA is served same-origin through the Vite proxy.
   - Middleware requires the custom header `X-Requested-With: XMLHttpRequest` on every non-GET `/api` request. Browsers can't send that header cross-site without a CORS preflight, and the preflight would fail.
-  - The punch endpoints additionally require `Idempotency-Key`.
 
 **Authorization:**
 - **Fallback policy:** authenticated. Every endpoint is protected unless it is marked `AllowAnonymous`; only `POST /api/auth/login` and the health endpoints are.
@@ -283,8 +311,8 @@ General conventions:
 | Method & path | Request | Success | Errors |
 |---|---|---|---|
 | `GET /api/attendance/status` | none | `200 { state: "clockedIn" \| "clockedOut", openShift?: Shift }` | `401`, `403` |
-| `POST /api/attendance/clock-in` | **no body**; header `Idempotency-Key: <uuid>` (required) | `201 Shift` + `Location`; replay: `200 Shift` + `Idempotent-Replayed: true` | `400 idempotency_key_invalid`, `403 employee_inactive`, `409 already_clocked_in` (body includes `openShift`), `409 idempotency_key_reused`, `429`, `503 time_source_unavailable` (+`Retry-After` when known), `503 time_source_invalid` |
-| `POST /api/attendance/clock-out` | **no body**; header `Idempotency-Key` (required) | `200 Shift`; replay: `200 Shift` + `Idempotent-Replayed: true` | `400 idempotency_key_invalid`, `403 employee_inactive`, `409 not_clocked_in`, `409 idempotency_key_reused`, `429`, `503 time_source_unavailable`, `503 time_source_inconsistent` |
+| `POST /api/attendance/clock-in` | **no body** | `201 Shift` + `Location` | `403 employee_inactive`, `409 already_clocked_in` (body includes `openShift`), `429`, `503 time_source_unavailable` (+`Retry-After` when known), `503 time_source_invalid` |
+| `POST /api/attendance/clock-out` | **no body** | `200 Shift` | `403 employee_inactive`, `409 not_clocked_in` (body includes `lastShift`, or null), `429`, `503 time_source_unavailable` (+`Retry-After` when known), `503 time_source_invalid`, `503 time_source_inconsistent` |
 | `GET /api/attendance/shifts?from&to` | query | `200 { items: Shift[] }`, newest first | `400 range_too_large` / `validation_failed` |
 
 `Shift` has this shape:
@@ -331,7 +359,7 @@ Shared request pipeline:
 - tenant middleware
 - CSRF header check
 - rate limiter (per-user fixed window, default 10 punches/min, configurable)
-- endpoint validates `Idempotency-Key` (a UUID) → use case
+- use case
 
 **Clock In**
 
@@ -339,9 +367,7 @@ Shared request pipeline:
 1. Read phase (no transaction; EF opens/closes the connection per command)
    a. employee = Employees.Find(currentUser.EmployeeId)         -- tenant-filtered
       └ missing/inactive → 403 employee_inactive
-   b. replay = Shifts.FindByClockInRequestId(employee, key)
-      └ found → 200 replay (Idempotent-Replayed: true). No time call.
-   c. open = Shifts.FindOpen(employee)
+   b. open = Shifts.FindOpen(employee)
       └ found → 409 already_clocked_in { openShift }. No time call (saves quota).
 2. Time phase (NO DB connection or transaction held)
    ts = await timeSource.GetCurrentAsync(ct = RequestAborted)
@@ -349,11 +375,11 @@ Shared request pipeline:
       └ TimeSourceInvalidResponseException → 503 time_source_invalid
       → nothing has been written
 3. Write phase (one INSERT = one implicit, short transaction)
-   shift = Shift.Open(tenant, employee, ts, key)
+   shift = Shift.Open(tenant, employee, ts)
    result = shiftRepo.AddOpenShiftAsync(shift, CancellationToken.None)
       Added                       → 201 Created
-      UX_Shifts_OpenPerEmployee   → 409 already_clocked_in (lost a race with another device)
-      UX_Shifts_ClockInRequest    → concurrent duplicate with same key → re-read → 200 replay
+      UX_Shifts_OpenPerEmployee   → re-read open shift → 409 already_clocked_in { openShift }
+                                    (lost a race with a double click or another device)
 ```
 
 **Clock Out**
@@ -361,29 +387,24 @@ Shared request pipeline:
 ```
 1. Read phase (no transaction)
    a. employee active check (as above)
-   b. replay = Shifts.FindByClockOutRequestId(employee, key) → found → 200 replay
-   c. open = Shifts.FindOpen(employee) → none → 409 not_clocked_in
+   b. open = Shifts.FindOpen(employee) → none → 409 not_clocked_in { lastShift }
       (keep open.Id and open.RowVersion)
 2. Time phase (no DB resources held) → 503 on failure, nothing written
-3. Domain check: open.Close(ts, key)
+3. Domain check: open.Close(ts)
       ClockOutBeforeClockIn → 503 time_source_inconsistent, logged (provider skew/step);
       no write, no clamping
 4. Write phase (one UPDATE … WHERE Id=@id AND RowVersion=@rv)
       1 row               → 200 Shift
-      0 rows (concurrency)→ re-read by ClockOutRequestId:
-                              ours (concurrent duplicate)  → 200 replay
-                              otherwise                    → 409 not_clocked_in
+      0 rows (concurrency)→ re-read → 409 not_clocked_in { lastShift }
+                            (another request closed it first)
       CK_Shifts_ClockOutAfterClockIn (547, defence in depth) → 503 time_source_inconsistent
-      UX_Shifts_ClockOutRequest → 200 replay after re-read
 ```
 
-**Idempotency semantics:**
-- The client creates **one key per user intent**: `crypto.randomUUID()` when the button is pressed.
-- It **re-sends the same key** on network failure or timeout.
-- A new key is generated only for a new click after a definitive response. The browser generates an *id*, never a time.
-- **Key reuse across operations:** a key already used as some shift's `ClockInRequestId` sent to `clock-out`, or the reverse, gets `409 idempotency_key_reused`. That stops a stale retry from acting on a different operation.
-- **A replay doesn't call the time provider** and returns the originally recorded time, which is correct: the punch happened once.
-- **Keys are kept forever**, because they live on the shift row. No expiry is needed.
+**Retry semantics (see D6):**
+- The punch endpoints have **no idempotency keys** in the MVP.
+- A repeated request can never create a second shift or close one twice; the DB constraints settle it.
+- Every 409 carries the current state, `openShift` or `lastShift`, so the client can show the employee exactly where they stand.
+- The client **never retries a punch automatically**. The employee retries manually after seeing the current state.
 
 **Transaction boundaries (D12):**
 - No explicit transactions.
@@ -397,15 +418,13 @@ Shared request pipeline:
 **Cancellation (D13):**
 - `RequestAborted` is passed to the time call: if the user leaves, don't wait for the time.
 - `CancellationToken.None` is used for the single write once a valid timestamp is held.
-- This means a record is never left half-written by a cancellation. A client that disconnected after the write gets the result through an idempotent replay.
+- This means a record is never left half-written by a cancellation. A client that disconnected after the write sees the recorded shift through `GET /api/attendance/status`, or through the 409 with `openShift` if it clicks again.
 
 **Error mapping (D14):**
 - Expected business outcomes are **result types**, mapped to HTTP status in the endpoint:
   - `AlreadyClockedIn`
   - `NotClockedIn`
   - `EmployeeInactive`
-  - `Replayed`
-  - `KeyReused`
   - `ClockOutBeforeClockIn`
 - Infrastructure failures are **exceptions**, mapped by a single `IExceptionHandler`:
   - `TimeSourceUnavailableException`
@@ -453,9 +472,9 @@ Shared request pipeline:
 - It parses ProblemDetails, and maps `code` to a friendly message.
 
 **Punch button:**
-- It generates the idempotency key once per click.
-- It retries the **same key** up to 2 times on network error.
-- It is disabled while pending.
+- It is disabled while a request is pending, which prevents double clicks.
+- **No automatic retry** (D6). On a network error it reloads the status and shows the real current state; the employee decides whether to click again.
+- A 409 is handled as reconciliation: it shows the `openShift` or `lastShift` from the response and refreshes the status.
 - It shows the server's recorded time.
 - On 503 it shows *"Not recorded — time service unavailable, please try again"*.
 - It never shows or sends a client time.
@@ -472,7 +491,7 @@ Shared request pipeline:
 - `Shift.Open` and `Close` invariants: Close before ClockIn, closing an already-closed shift.
 - `ZurichTimestamp` offset validation.
 - DST durations: fall-back 9 h and spring-forward 7 h.
-- Use-case branching with fake ports: replay skips the time call; a 409 skips the time call; a time failure means no repository write.
+- Use-case branching with fake ports: a 409 skips the time call and carries the current shift; a time failure means no repository write.
 - Time client:
   - parsing and validation cases
   - retry on 5xx then success
@@ -484,10 +503,9 @@ Shared request pipeline:
 
 **Integration tests** (real SQL Server):
 - Happy path.
-- Duplicate key replay.
-- 20 parallel clock-ins with different keys: exactly 1 row, the rest 409.
-- Parallel clock-outs.
-- Key reused across operations.
+- 20 parallel clock-ins: exactly 1 row, the rest 409 with `openShift`.
+- Parallel clock-outs: exactly 1 succeeds, the rest 409 with `lastShift`.
+- Clock-in while already clocked in, sequentially: 409 with the existing `openShift` and no time-API call.
 - Time failure: 503 and **zero rows**.
 - Inactive employee.
 - Cross-tenant isolation (each admin and employee endpoint).
