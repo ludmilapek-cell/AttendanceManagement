@@ -1,9 +1,9 @@
 using System.Net;
-using Microsoft.AspNetCore.Mvc.Testing;
+using AttendanceManagement.IntegrationTests.Infrastructure;
 
 namespace AttendanceManagement.IntegrationTests;
 
-public class ApiHostSmokeTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public class ApiHostSmokeTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     [Fact]
     public async Task Api_host_starts_and_handles_requests()
