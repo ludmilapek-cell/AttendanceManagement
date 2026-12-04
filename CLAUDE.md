@@ -14,6 +14,9 @@ docker compose up -d              # local SQL Server (Docker Desktop, Rosetta on
 docker compose ps                 # wait for "healthy" before running the API or integration tests
 dotnet run --project src/AttendanceManagement.Api   # Development: migrates + seeds the local DB on startup
 dotnet tool restore               # local tools (dotnet-ef)
+cd web && npm install && npm run dev  # SPA on :5173, proxies /api to the API on :5032
+cd web && npm test && npm run lint   # Vitest; ESLint + tsc
+cd web && npm run build              # builds into src/AttendanceManagement.Api/wwwroot (git-ignored)
 dotnet ef migrations add <Name> -p src/AttendanceManagement.Infrastructure -s src/AttendanceManagement.Infrastructure -o Persistence/Migrations
 ```
 
@@ -35,7 +38,7 @@ src/AttendanceManagement.Infrastructure  EF Core, Identity, time client. Impleme
 src/AttendanceManagement.Api             composition root, minimal-API endpoints, auth.
 tests/AttendanceManagement.UnitTests          domain, use cases (fake ports), time client, architecture rules
 tests/AttendanceManagement.IntegrationTests   WebApplicationFactory + real SQL Server
-web/                                      React SPA (later step)
+web/                                      React SPA (Vite + TS, React Router, no state library)
 ```
 
 - **Modules:** `Attendance`, `Employees`, `Accounts` and `Tenancy` are folders inside each layer, not separate projects.
@@ -137,4 +140,4 @@ Each rule below was decided with the developer. Changing one needs their explici
 - **Plans:** non-trivial work starts with a plan saved in `docs/plans/YYYY-MM-DD-<topic>.md` and approved by the developer before coding.
 - **Commits:** small, focused commits with descriptive messages. Full history is a deliverable. Don't push or force-push without being asked.
 - **Docs:** record decisions, alternatives, edge cases and limitations in DECISIONS.md. Keep the README's local-setup steps working.
-- **Before saying a task is done:** run `dotnet build` and `dotnet test` and report the real result.
+- **Before saying a task is done:** run `dotnet build` and `dotnet test` (and `npm test`, `npm run lint` and `npm run build` in `web/` for frontend changes), and report the real result.

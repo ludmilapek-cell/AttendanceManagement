@@ -6,6 +6,7 @@ Design documents live in [docs/plans](docs/plans).
 ## Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download) (pinned in `global.json`)
+- [Node.js 22](https://nodejs.org/) (20.19+ works) for the web app
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/). On Apple Silicon, SQL Server only ships an
   amd64 image and crashes under the default emulation. In *Settings → General → Virtual Machine Options*:
   - set **Virtual Machine Manager** to **Apple Virtualization framework**
@@ -86,6 +87,27 @@ Errors are RFC 9457 ProblemDetails with a stable `code`. If the time API can't d
 a punch returns `503` (`time_source_unavailable`, `time_source_invalid` or `time_source_inconsistent`) with
 `Retry-After`, and nothing is recorded. Full contracts: [design section 6](docs/plans/2026-12-04-system-design.md).
 
+## Web app
+
+The React SPA lives in `web/` (Vite, TypeScript, React Router). Two ways to run it, both with the API running:
+
+```sh
+cd web && npm install
+
+# 1. Development with hot reload: http://localhost:5173 (proxies /api to http://localhost:5032)
+npm run dev
+
+# 2. Single origin: build into the API's wwwroot, then open http://localhost:5032
+npm run build
+```
+
+Sign in with a demo user from the table above. Employees see their status, a Clock in / Clock out button and their
+shifts; admins also get *Employees* and *Shifts*.
+
+- The browser never sends a time. The button shows the time the server got from the external Zurich time API.
+- Punches are never retried automatically. After a failure the page reloads the real status and the employee decides.
+- `npm test` (Vitest), `npm run lint` (ESLint + TypeScript).
+
 ## Layout
 
 | Project | Role |
@@ -96,6 +118,7 @@ a punch returns `503` (`time_source_unavailable`, `time_source_invalid` or `time
 | `src/AttendanceManagement.Api` | ASP.NET Core host: endpoints, authentication, composition root. |
 | `tests/AttendanceManagement.UnitTests` | Unit tests and architecture rules. |
 | `tests/AttendanceManagement.IntegrationTests` | API tests with `WebApplicationFactory`. |
+| `web/` | React SPA (Vite + TypeScript). Builds into the API's `wwwroot`. |
 
 The system clock is banned at build time in Domain, Application and Infrastructure. Punch times come only from
 the external Europe/Zurich time API (see [CLAUDE.md](CLAUDE.md)).

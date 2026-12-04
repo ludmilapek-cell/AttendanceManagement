@@ -575,3 +575,27 @@ Decisions taken while implementing, where the code refines this design:
   - The API answered `503 time_source_unavailable`, the circuit opened, nothing was written, and the next punch succeeded once the provider recovered.
   - This is the availability trade-off recorded in the analysis. A secondary provider stays a future improvement (DECISIONS.md).
 
+## 14. Implementation notes (step 6, web app)
+
+- **Stack:** Vite, React 19, TypeScript (strict), React Router. There is no state library: `AuthContext` and one `fetch` wrapper (`web/src/api/client.ts`). Tests use Vitest and Testing Library.
+- **Same origin in both modes:**
+  - In development, Vite proxies `/api` and `/health` to the API.
+  - Otherwise `npm run build` writes into the API's `wwwroot`, and the API serves the SPA itself. The output is git-ignored.
+  - The SPA fallback route is `{*path:nonfile:regex(^(?!(api|health)(/|$)).*$)}`: client routes get `index.html`, while files and unknown API routes keep their normal 404 or 401 answers.
+- **Security headers** (all responses):
+  - a strict same-origin CSP (Vite emits no inline scripts)
+  - `X-Frame-Options: DENY`
+  - `nosniff`
+  - `Referrer-Policy: no-referrer`
+  - HSTS outside Development
+- **Punch button:**
+  - It sends no body and no time.
+  - It is disabled while pending, with "Getting official time…".
+  - No automatic retry (D6).
+  - After every attempt, successful or not, it reloads status and shifts before re-enabling.
+  - A network error is reported as "unknown whether your punch was recorded", with the reloaded state shown.
+  - A 409 shows the `openShift` or `lastShift` from the response as information, not as an error.
+- **Browser clock:** it is used only for `zurichToday()`, which chooses the default week shown in date filters. It is formatted in Europe/Zurich and never sent as a time. Range bounds are plain dates the server validates.
+- **Display:** times are formatted in Europe/Zurich (`Intl.DateTimeFormat`, `de-CH`) whatever the browser's zone. Durations come from the server (`durationSeconds`).
+- **Session expiry:** a 401 on any call except login or `/api/me` signs the SPA out locally and shows the login page.
+
