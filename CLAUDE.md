@@ -114,6 +114,11 @@ Each rule below was decided with the developer. Changing one needs their explici
   - Times are ISO-8601 with an offset.
   - Durations are `durationSeconds`.
   - Range filters are Zurich-local dates, inclusive, with a maximum of 62 days.
+- **API surface:**
+  - Endpoints are minimal-API groups in `src/AttendanceManagement.Api/<Module>/`.
+  - Auth is a cookie. Non-GET requests need `X-Requested-With: XMLHttpRequest`.
+  - The fallback policy requires authentication; mark public endpoints `AllowAnonymous` explicitly.
+  - The injected `TimeProvider` also drives cookie expiry. Tests that move a `FakeTimeProvider` forward must sign in again.
 - **Secrets:** never committed. Use user-secrets or env vars. The docker-compose SA password is a dev-only default.
 - **Code style:** keep code simple. No MediatR, CQRS, generic repositories or extra projects without a reason recorded in the design.
 

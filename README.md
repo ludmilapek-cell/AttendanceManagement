@@ -53,6 +53,39 @@ dotnet ef database update -p src/AttendanceManagement.Infrastructure -s src/Atte
 dotnet ef migrations add <Name> -p src/AttendanceManagement.Infrastructure -s src/AttendanceManagement.Infrastructure -o Persistence/Migrations
 ```
 
+## Running the API
+
+```sh
+dotnet run --project src/AttendanceManagement.Api     # http://localhost:5032 (Development)
+```
+
+Authentication is an HttpOnly cookie. Every non-GET request must send `X-Requested-With: XMLHttpRequest` (CSRF
+defence); without it the API returns `400 csrf_header_missing`. A quick check with curl:
+
+```sh
+H='X-Requested-With: XMLHttpRequest'
+curl -c jar.txt -H "$H" -H 'Content-Type: application/json' \
+     -d '{"email":"anna.muster@alpenblick.test","password":"Demo-Password-2026"}' http://localhost:5032/api/auth/login
+curl -b jar.txt -H "$H" -X POST http://localhost:5032/api/attendance/clock-in
+curl -b jar.txt -H "$H" -X POST http://localhost:5032/api/attendance/clock-out
+curl -b jar.txt 'http://localhost:5032/api/attendance/shifts?from=2026-12-01&to=2026-12-31'
+```
+
+| Endpoint | Who | Purpose |
+|---|---|---|
+| `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/me` | anyone / signed in | Session and profile |
+| `GET /api/attendance/status` | employee | Clocked in or out, with the open shift |
+| `POST /api/attendance/clock-in`, `POST /api/attendance/clock-out` | employee | Punch; the time comes from the external API |
+| `GET /api/attendance/shifts?from&to`, `GET /api/attendance/shifts/{id}` | employee | Own shifts (Zurich dates, inclusive, at most 62 days) |
+| `GET/POST /api/admin/employees`, `GET/PUT /api/admin/employees/{id}` | tenant admin | Manage employees of the admin's own tenant |
+| `POST /api/admin/employees/{id}/deactivate`, `.../activate` | tenant admin | Deactivation is refused while the employee is clocked in |
+| `GET /api/admin/shifts?from&to&employeeId` | tenant admin | Shifts of the tenant, optionally for one employee |
+| `GET /health/live`, `GET /health/ready` | anonymous | Liveness; readiness checks the database only |
+
+Errors are RFC 9457 ProblemDetails with a stable `code`. If the time API can't deliver a valid Europe/Zurich time,
+a punch returns `503` (`time_source_unavailable`, `time_source_invalid` or `time_source_inconsistent`) with
+`Retry-After`, and nothing is recorded. Full contracts: [design section 6](docs/plans/2026-12-04-system-design.md).
+
 ## Layout
 
 | Project | Role |

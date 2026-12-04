@@ -546,3 +546,32 @@ Decisions taken while implementing, where the code refines this design:
 - **READ_COMMITTED_SNAPSHOT** is switched on by `DatabaseInitializer` after migrating, not by a migration, because `ALTER DATABASE` can't run in a migration's transaction. A production deployment applies it once in its database setup.
 - **Demo data seeding:** two tenants, each with an admin (TenantAdmin + Employee) and two employees, and **no shifts**. A seeded punch would be a fabricated time that didn't come from the time API.
 
+## 13. Implementation notes (step 5, API)
+
+Decisions taken while implementing, where the code refines this design:
+
+- **Extra endpoints:**
+  - `GET /api/attendance/shifts/{id}` is the target of the clock-in `Location` header. Another employee's shift is 404.
+  - `GET /api/me` returns `{ userId, email, displayName, roles, employeeId, tenant }` for the SPA.
+- **Error codes added to section 6:**
+  - `401 unauthenticated` for any anonymous request. The fallback policy also covers unknown routes, so they return 401, not 404.
+  - `403 forbidden` when the role or policy is missing.
+  - `403 tenant_missing` when a signed-in principal has no tenant claim.
+  - `400 csrf_header_missing` when a non-GET request lacks `X-Requested-With`.
+  - `429 rate_limited` with `Retry-After`.
+- **Clock-out race:**
+  - If the `RowVersion` check fails because another request closed the shift first, the result is `409 not_clocked_in` with the latest shift.
+  - A CHECK violation (547 on `CK_Shifts_ClockOutAfterClockIn`) maps to `503 time_source_inconsistent`, the same as the domain check.
+- **Sign-in:**
+  - It is refused (the generic `401 invalid_credentials`) when the tenant or employee is inactive. This is checked after the password, so a lockout still counts failed attempts.
+  - Deactivation rotates the security stamp, so cookies stop working at the next validation (1 min).
+  - The punch use cases re-check `Employee.IsActive` on every call, so punching stops immediately (`403 employee_inactive`).
+- **Creating an employee** is the only explicit transaction: Identity user → roles → `Employee`. It calls no external service, so the no-transaction rule for punches is unaffected.
+- **Data Protection keys** are stored in the database (migration `AddDataProtectionKeys`), so cookies survive restarts and work across instances.
+- **`TimeProvider`** (display-only `isOverdue`) is the same instance that ASP.NET Core uses for cookie expiry and security-stamp checks. It never touches a punch. Integration tests replace it with `FakeTimeProvider`.
+- **Rate limits** are fixed windows. Punches are limited per user (10/min) and login per client IP (5/min). Both are configurable under `RateLimiting`.
+- **Observed during the step-5 smoke run:**
+  - timeapi.io returned `502 Bad Gateway` for about a minute.
+  - The API answered `503 time_source_unavailable`, the circuit opened, nothing was written, and the next punch succeeded once the provider recovered.
+  - This is the availability trade-off recorded in the analysis. A secondary provider stays a future improvement (DECISIONS.md).
+
