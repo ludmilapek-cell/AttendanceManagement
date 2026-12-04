@@ -39,6 +39,16 @@ await app.Services.InitializeDatabaseAsync();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+}
+
+app.UseMiddleware<SecurityHeadersMiddleware>();
+
+// The built SPA (web/ -> wwwroot) is public; its API calls are authorized as usual.
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseMiddleware<CsrfHeaderMiddleware>();
 app.UseAuthentication();
 app.UseMiddleware<TenantContextMiddleware>();
@@ -50,5 +60,9 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = r => r
 app.MapAuthEndpoints();
 app.MapAttendanceEndpoints();
 app.MapAdminEndpoints();
+
+// Client-side routes such as /admin/employees get the SPA. /api and /health are excluded so that unknown API
+// routes still answer 401/404 instead of HTML.
+app.MapFallbackToFile("{*path:nonfile:regex(^(?!(api|health)(/|$)).*$)}", "index.html").AllowAnonymous();
 
 app.Run();
