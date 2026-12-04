@@ -1,0 +1,303 @@
+# Decisions, edge cases and limitations
+
+This document explains **why** the system is built the way it is, what was deliberately left out, and what is
+missing before paying customers can use it.
+
+Two detailed documents sit behind it:
+- the requirements analysis, [docs/plans/2026-12-03-attendance-system-analysis.md](docs/plans/2026-12-03-attendance-system-analysis.md), with assumptions A1–A12
+- the system design, [docs/plans/2026-12-04-system-design.md](docs/plans/2026-12-04-system-design.md), with decisions D1–D14 and implementation notes
+
+## Contents
+
+1. [The constraint that shapes everything](#1-the-constraint-that-shapes-everything)
+2. [External time API: failure policy](#2-external-time-api-failure-policy)
+3. [Key decisions and alternatives](#3-key-decisions-and-alternatives)
+4. [Edge cases](#4-edge-cases)
+5. [Assumptions to confirm with the business](#5-assumptions-to-confirm-with-the-business)
+6. [What was not built](#6-what-was-not-built)
+7. [Known limitations](#7-known-limitations)
+8. [Production readiness](#8-production-readiness)
+9. [How this was built with Claude Code](#9-how-this-was-built-with-claude-code)
+
+---
+
+## 1. The constraint that shapes everything
+
+> Every Clock In and Clock Out time must come from an external time API for Europe/Zurich. Neither the browser
+> nor the server clock may be used.
+
+Payroll is computed from these records, so the design puts **integrity before availability**. A punch that is
+rejected can be repeated. A punch that is recorded with an invented time silently corrupts payroll. Five
+mechanisms enforce the constraint:
+
+| Mechanism | Where |
+|---|---|
+| Punch endpoints take **no request body**. The client can't send a time, an employee id or a tenant id. | `Api/Attendance/AttendanceEndpoints.cs` |
+| The only punch time type is `ZurichTimestamp`. It can be created only with a Zurich offset (+01:00 or +02:00) that matches the tz rules for that instant, plus the provider name. | `Domain/Time/ZurichTimestamp.cs` |
+| **Build-time ban:** `DateTime.Now/UtcNow/Today`, `DateTimeOffset.Now/UtcNow` and `TimeProvider.System` are banned by an analyzer in Domain, Application and Infrastructure. Any use is build error RS0030, and a unit test keeps the ban list from being weakened. | `BannedSymbols.txt`, `Directory.Build.targets` |
+| **No fallback of any kind:** no server clock, browser time, cached or last-known value, "anchor + stopwatch", or queue. | `Infrastructure/Time` |
+| A failed time lookup writes nothing and returns `503`. | Section 2 |
+
+"Now" is used in exactly two places, and neither is a punch:
+- **The Api layer:** it uses an injected `TimeProvider` for the display-only `isOverdue` flag, and for cookie expiry.
+- **The SPA:** it uses the browser date to pick the default week shown in date filters.
+
+Neither value is ever persisted or sent as a punch time.
+
+## 2. External time API: failure policy
+
+### What happens on a punch
+
+```
+read (no transaction)  →  time API call (no DB connection held)  →  one single-row INSERT or UPDATE
+     409 if the state is wrong     503 if no valid time                409 if a concurrent request won
+```
+
+1. **Read:** load the employee and their open shift. If the state is already wrong, answer `409` before calling the time API, to save provider quota.
+2. **Time call:** `IZurichTimeSource.GetCurrentAsync(RequestAborted)`. No database transaction, lock or connection is held during the call, so a slow provider can't block other employees or exhaust the connection pool.
+3. **Write:** one statement with `CancellationToken.None`. Once a valid time is held, a client disconnect doesn't leave the punch half-done.
+
+### Resilience settings (all under `TimeProvider:Resilience`, validated at startup)
+
+| Setting | Value | Why |
+|---|---|---|
+| Attempt timeout | 2 s | The provider normally answers in 0.3–1.2 s |
+| Retries | up to 2, transient failures only (`HttpRequestException`, 5xx, 408, 429, attempt timeout); exponential backoff with jitter | A free provider fails intermittently. Jitter avoids synchronized retries. |
+| Total timeout | 8 s | The hard upper bound on how long an employee waits |
+| Circuit breaker | opens at 50 % failures (at least 4 calls in 30 s) for 15 s | During an outage, punches fail fast instead of each waiting 8 s |
+| Provider `Retry-After` | ignored | Keeps the worst case bounded by our own settings |
+
+Startup validation (`ValidateOnStart`) rejects inconsistent values:
+- the total timeout must be at least the attempt timeout
+- the sampling window must be at least twice the attempt timeout
+- the base URL must be HTTPS
+
+### Response validation
+
+A response is accepted only if all of these hold:
+- the zone is `Europe/Zurich`
+- the local time and its **explicit UTC offset** parse cleanly
+- the offset is +01:00 or +02:00
+- the offset matches the provider's DST flag
+- the offset matches the tz rules for that instant
+
+Anything else is `time_source_invalid`. Timestamps are **never clamped or adjusted**.
+
+### Failure outcomes
+
+| Situation | HTTP | `code` | Database |
+|---|---|---|---|
+| Timeout, retries exhausted, circuit open, DNS or TLS failure | 503 + `Retry-After` | `time_source_unavailable` | unchanged |
+| Malformed or implausible response | 503 + `Retry-After` | `time_source_invalid` | unchanged |
+| Provider time earlier than the open shift's clock-in | 503 | `time_source_inconsistent` | unchanged; the shift stays open |
+
+- **Message to the employee:** *"Your clock-in was NOT recorded. Please try again in a moment."*
+- **`Retry-After`:** the circuit's break duration while it is open; otherwise 5 s.
+- **Logging:**
+  - Each failed attempt, each circuit transition and each final failure is logged (events 1001–1006), with the provider, attempt number, status or exception type, elapsed time and circuit state.
+  - The time client doesn't know who is punching, so no employee data can reach those log lines.
+  - HttpClient header logging is redacted.
+
+### Provider choice
+
+**timeapi.io** (`GET /api/timezone/zone?timeZone=Europe%2FZurich`) was chosen after a trial on 2026-12-04.
+- **Why it fits:** it returns the local time **with an explicit UTC offset**, so the instant is unambiguous even in the repeated hour when clocks go back.
+- **worldtimeapi.org** was rejected: it reset every connection during the trial.
+
+### Timestamp accuracy
+
+- **The recorded time is when the provider answered, not when the employee clicked.** The gap is one network round-trip, normally under 1.5 s. With retries it can reach the 8 s total timeout.
+- **The provider's own clock accuracy is out of our control.** A free provider gives no accuracy guarantee. If its clock steps backwards between a clock-in and a clock-out, the clock-out is refused with `time_source_inconsistent` rather than recorded as a negative duration.
+- **Precision:** stored with sub-second precision (`datetimeoffset(7)`). Rounding is a payroll rule, not a recording rule, so the raw value is kept.
+
+### Assumption: a small bounded delay is acceptable
+
+**We assume that recording the provider's answer time, up to about 8 s after the click, is acceptable for payroll.**
+This is **pending confirmation by the business** (analysis A8).
+
+If it isn't acceptable, the options are:
+- shorter timeouts, which means more 503s
+- a provider with a better latency SLA
+
+Back-dating to the click time isn't an option, because it would require a client or server clock.
+
+### Availability vs. integrity
+
+Failing closed means **an outage of the time provider is an outage of punching**.
+- We observed this twice while building: timeapi.io returned `502 Bad Gateway` for about a minute at a time.
+- Each time, the API answered 503 within the timeout, the circuit opened, nothing was written, and punching resumed by itself when the provider recovered.
+
+This trade-off was chosen deliberately. The alternatives either break the constraint or fabricate time:
+
+| Alternative | Why rejected |
+|---|---|
+| Server clock (even NTP-synced) as a fallback | Forbidden by the constraint |
+| Browser time | Forbidden, and the user can tamper with it |
+| Cached or last-known provider time | Fabricates a time |
+| "Anchor + stopwatch": one provider sync, then elapsed monotonic time | Survives outages, but every punch is then really a server-clock reading. It breaks the intent of the constraint. |
+| Queue the punch and stamp it later | Records the wrong time: the time of processing, not of the punch |
+| Second provider now | Deferred to keep the MVP small. Two providers that disagree add their own edge cases. Recommended next step (below). |
+
+### Business impact of a long outage
+
+- **Who is affected, and how:** employees can't clock in or out for the duration of the outage. Each failed attempt is clearly reported as *not recorded*, so nobody believes they punched when they didn't.
+- **What happens to the missing punches:** there is no automatic recovery. The punch is lost, and a supervisor must reconstruct the hours outside the system.
+  - For a short outage (minutes), employees simply retry.
+  - For hours, this is a payroll-correctness and labour-law record-keeping risk. Switzerland requires working-time records (ArG/ArGV 1).
+- **Mitigations, in priority order** (future work):
+  1. A **secondary independent provider**, tried when the primary's circuit is open. The source of each punch is already stored (`ClockInSource` / `ClockOutSource`), so this is additive.
+  2. An **audited manual correction workflow**: an admin enters a missed punch with a reason. It is stored as a *correction* (who, when, why, original value), never as an API punch. Payroll can then tell the two apart.
+  3. A **paid provider with an SLA**, plus **alerting** on circuit-open and on the 503 rate.
+
+## 3. Key decisions and alternatives
+
+| # | Decision | Main alternative(s) | Why |
+|---|---|---|---|
+| D1 | **Layered modular monolith in 4 projects**: Domain → Application → Infrastructure → Api. Modules are folders. | One project; a project per module; microservices | The compiler enforces the layering (Domain and Application can't touch EF, HTTP or the clock). The domain is too small for more projects. An architecture test guards project references. |
+| D2 | **Narrow repositories** with result types, e.g. `AddOpenShiftAsync` → `Added` or `OpenShiftExists` | `IAppDbContext`, generic `IRepository<T>` | SQL error translation (2601/2627/547, keyed by constraint name) stays in Infrastructure. Use cases stay testable with fakes. |
+| D3 | **Shift rows** (`ClockInAt`, `ClockOutAt?`) | Append-only punch event log | "At most one open shift" becomes a database index, and payroll queries are trivial. An audit and correction table can be added beside it. |
+| D4 | **`datetimeoffset` with the provider's Zurich offset**, plus the provider name | UTC `datetime2` with the offset re-derived on read | One column holds the exact instant *and* the wall time the employee saw, as evidence from the provider |
+| D6 | **No idempotency keys in the MVP.** The database guarantees integrity, 409s carry the current state, and the SPA never auto-retries. | `Idempotency-Key` stored on the shift row; a generic idempotency table | Duplicates are already impossible: keys would only improve the *response* to a retry. They become necessary for clients that retry automatically (mobile, kiosk, integrations). The design for keys is ready in D6. |
+| D7 | **Shared database with a `TenantId` column**, in four layers: claims-only tenant, EF global query filters, a write-guard interceptor, composite FKs that include `TenantId` | Schema or database per tenant; SQL Server Row-Level Security | Cheapest to run, with one migration path. Isolation is enforced by software *and* by FKs. RLS is the planned defence in depth. |
+| D8 | **Cookie auth with ASP.NET Core Identity**, same-origin SPA, `SameSite=Strict` plus a required `X-Requested-With` header | JWT bearer tokens | No token in JavaScript and no refresh logic. Revocation is built in through the security stamp. JWT pays off only for third-party or mobile clients. |
+| D9 | Explicit `/deactivate` and `/activate` endpoints | `PUT { isActive }` | Each transition has its own rules (no open shift, not yourself) and its own error codes |
+| D10 | Date ranges in **Zurich-local dates**, inclusive, **max 62 days**; no pagination | Paging | Predictable and simple for pay periods. Converted to instants with the tz rules, which is DST-correct. |
+| D11 | `isOverdue` (open longer than 16 h) is **display-only**, computed with the injected `TimeProvider` | Persisted flag, or auto-closing shifts | It needs "now", so it must never be stored or affect a punch |
+| D12 | **No explicit transactions on the punch path.** Each write is one statement; concurrency is settled by a filtered unique index, a CHECK and `rowversion`. | `SERIALIZABLE` or `UPDLOCK` around read + HTTP + write | That would hold locks for up to 8 s of network time, risking deadlocks and pool exhaustion. Here a race costs at most one wasted time-API call. |
+| D13 | `RequestAborted` for the time call, `CancellationToken.None` for the write | One token throughout | Don't wait for a time nobody will see. Never abandon a write once a valid time is held. |
+| D14 | Business outcomes are **result types** mapped to HTTP in endpoints; time-source failures are **exceptions** mapped by one `IExceptionHandler` | Exceptions everywhere; results everywhere | Business outcomes are part of the contract. Infrastructure failures cross layers and are always handled the same way. |
+
+Smaller decisions made during implementation:
+- **No SQL connection retry-on-failure.** A transparent retry of an INSERT that actually committed would turn a successful clock-in into "409 already clocked in". Transient DB errors surface as 500, and the employee retries manually.
+- **The Identity user table is not tenant-filtered.** Sign-in must find a user by email before any tenant is known. Users are reached only through the filtered `Employee`, and the FK `(TenantId, UserId)` keeps a user and their employee record in the same tenant.
+- **Email is unique across all tenants** (a filtered unique index). A user belongs to exactly one tenant (A3).
+- **Sign-in failures all return the same `401 invalid_credentials`:** unknown email, wrong password, locked out, inactive employee or inactive tenant.
+- **Deactivating an employee:**
+  - It rotates their security stamp, so existing sessions end within 1 minute.
+  - Punches re-check `IsActive` on every call, so punching stops immediately.
+- **Data Protection keys are stored in the database,** so cookies survive restarts and work across several instances.
+- **Readiness checks only the database, not the time provider,** so a provider outage doesn't make an orchestrator restart healthy instances.
+- **Rate limits:** 10 punches per minute per user, and 5 logins per minute per IP. Both are configurable.
+- **Seed data contains no shifts.** A seeded punch would be a time that didn't come from the time API.
+
+## 4. Edge cases
+
+| Case | Behaviour | Guaranteed by |
+|---|---|---|
+| Double click, two tabs, two devices clocking in at once | Exactly one shift; the others get `409 already_clocked_in` with the open shift | Filtered unique index `UX_Shifts_OpenPerEmployee`; integration test with 10 parallel clock-ins |
+| Two clock-outs at once | One closes the shift; the other gets `409 not_clocked_in` with the last shift | `rowversion` concurrency token |
+| Clock-in response lost on the network | The employee sees the reloaded status (clocked in). A manual retry gets a 409 showing the existing shift. | D6; the SPA never auto-retries |
+| Time API down, slow or returning garbage | `503`, nothing written, the employee is told it was NOT recorded | Section 2; integration tests assert zero rows |
+| Provider time earlier than the clock-in (clock step or skew) | `503 time_source_inconsistent`, the shift stays open, the event is logged | Domain check plus CHECK `ClockOutAt >= ClockInAt` |
+| Night shift on the DST fall-back night, 22:00–06:00 | 9 h | Durations are differences between instants; unit tests for 9 h and 7 h |
+| Repeated hour when clocks go back (02:00–02:59 twice) | Unambiguous: the provider's explicit offset distinguishes the two | Offset validation in `ZurichTimestamp` |
+| Shift across midnight | Stored as two instants. Listed under its clock-in date (Zurich). | A11 |
+| Forgotten clock-out | Never auto-closed. Flagged *overdue* after 16 h for the employee and the admin. | D11 |
+| Deactivating an employee who is clocked in | Refused with `409 employee_has_open_shift` | A10 |
+| Admin deactivates themselves | Refused with `409 cannot_deactivate_self`, so a tenant can't lock itself out | `EmployeeAdminService` |
+| A deactivated employee still holds a valid cookie | Punches are refused immediately (`403 employee_inactive`); the session ends at the next security-stamp check (1 min) | Use cases re-check `IsActive` |
+| Admin uses another tenant's employee id | `404 not_found` on every admin endpoint, so the id's existence isn't revealed | Query filters; integration tests on each endpoint |
+| Email already used in another tenant | `409 email_taken`. This reveals that the address exists somewhere (limitation 7.4). | Global unique email |
+| Session expires mid-shift | The next call gets 401, the SPA shows the login page, and the open shift is unaffected | Cookie expiry; SPA unauthorized handler |
+| A request without the CSRF header | `400 csrf_header_missing`, before any time-API call | `CsrfHeaderMiddleware` |
+
+## 5. Assumptions to confirm with the business
+
+The full list (A1–A12) is in the analysis document. These matter most:
+
+- **A8:** recording the provider's answer time, up to about 8 s after the click, is acceptable (section 2).
+- **A6 / A7:** forgotten clock-outs are flagged, not auto-closed, and admins can't edit punches until an audited correction workflow exists.
+- **A3:** one login belongs to exactly one company.
+- **A4:** Europe/Zurich is the only supported zone. Every tenant has a `TimeZoneId` column, but only `Europe/Zurich` is accepted.
+- **A5:** breaks are gaps between shifts, so several shifts a day are allowed. There is no separate break model.
+
+## 6. What was not built
+
+Each item below was left out on purpose. Each can be added without redesigning what exists.
+
+- **Corrections and audit trail:** admins can't add, edit or delete punches. This is needed for outages and forgotten clock-outs (section 2).
+- **Payroll:** rounding, overtime, night or Sunday supplements, and exports. The data is stored so that payroll can be computed exactly later.
+- **A secondary time provider** (section 2).
+- **Idempotency keys** (D6). They are needed before any client retries automatically.
+- **Account self-service:** password reset, email confirmation, invitations and SSO. Admins set an initial password; there is no email infrastructure.
+- **Tenant onboarding:** tenants come from the development seed (A1). There is no platform-admin UI.
+- **Kiosk or PIN mode, a mobile app, offline punching.** Offline punching is impossible under the constraint anyway.
+- **Localization:** the UI is English only. Times are always shown in Zurich time with Swiss formatting.
+- **CSV export and pagination** (D10).
+- **Row-Level Security** in SQL Server (D7).
+
+## 7. Known limitations
+
+1. **The free time provider has no SLA.** timeapi.io failed several times during development. The behaviour is correct (503, nothing written), but punching availability is only as good as the provider.
+2. **Punch time is the provider's answer time,** up to about 8 s after the click (A8). The provider's clock accuracy is not guaranteed.
+3. **A lost punch during an outage can't be entered later,** because there is no correction workflow yet.
+4. **Email addresses are unique across tenants.** Creating an employee with an address used elsewhere returns `email_taken`, which reveals that the address exists.
+5. **A retry after a lost response gets a 409, not the original success.** The 409 includes the shift, and the SPA shows it as the current state (D6).
+6. **Rate limiting is in memory and per instance.** With several instances, the effective limit multiplies.
+7. **A deactivated employee's existing session lives on for up to 1 minute** for read endpoints. Punching stops immediately.
+8. **Transient database errors are not retried** (section 3). They surface as 500 and the user retries.
+9. **The `Tenant.IsActive` flag** blocks sign-in, but no endpoint or UI changes it yet.
+10. **Local development only:** the SQL Server image is amd64. On Apple Silicon it needs Docker Desktop with Rosetta (see the README).
+
+## 8. Production readiness
+
+### Already in place
+
+- **Tenant isolation in four layers,** tested on every endpoint.
+- **Invariants enforced by the database:** filtered unique index, CHECK, composite FKs, `rowversion`, no cascades and no deletes.
+- **Fail-closed time client:** bounded latency, configurable values validated at startup, and logs without personal data.
+- **Security:**
+  - cookie auth with lockout, rate limits and a CSRF header check
+  - security-stamp revocation
+  - CSP and baseline security headers; HSTS outside Development
+  - Data Protection keys in the database
+- **ProblemDetails with stable `code` values,** and health endpoints.
+- **Migrations, and automated tests:**
+  - backend: unit, architecture and SQL Server integration tests, including the must-keep set (503 with zero writes, parallel clock-ins, cross-tenant isolation, DST)
+  - frontend: Vitest tests
+
+### Needed before the first paying customer
+
+| Area | What | Why |
+|---|---|---|
+| Time source | Paid provider with an SLA, plus a secondary provider; alert on circuit-open and on the 503 rate | Availability of punching (section 2) |
+| Corrections | Audited manual correction workflow (who, when, why, original value) | Outages and forgotten clock-outs need a lawful recovery path |
+| Hosting | Managed SQL Server with point-in-time restore and tested backups; Swiss data residency (e.g. Azure Switzerland North); secrets in a vault; TLS everywhere | Payroll data, revFADP/nDSG |
+| Delivery | CI running build, tests (with a SQL Server service) and `npm` checks; migrations applied as a separate, reviewed deployment step (not on app start); READ_COMMITTED_SNAPSHOT set by the database setup | Safe, repeatable releases |
+| Observability | OpenTelemetry traces and metrics (punch latency, time-provider attempts, circuit state); central logs with the trace id; dashboards and alerts | Diagnose problems without logging personal data |
+| Scale-out | Distributed rate limiting (e.g. Redis or the gateway); the Data Protection key ring encrypted at rest | Several instances behind a load balancer |
+| Accounts | Password reset and invitation emails, MFA or per-tenant SSO (OIDC), platform-admin tenant onboarding | Real users |
+| Compliance | Retention policy (Swiss working-time records: about 5 years), data processing agreement, data-subject requests (export and erasure vs. retention duty), audit log of admin actions | Legal obligations |
+| Security | External penetration test, dependency scanning, SQL Server RLS as defence in depth | A cross-tenant leak is the worst-case incident |
+| Performance | Load test of the punch spike at shift change (e.g. 500 clock-ins within a minute) against the time provider's rate limits | Every punch calls the provider. A spike may hit its limits; batching isn't allowed by the constraint. |
+
+## 9. How this was built with Claude Code
+
+The Claude Code artifacts are part of the deliverable:
+
+| Artifact | Purpose |
+|---|---|
+| [CLAUDE.md](CLAUDE.md) | Project rules for the agent: commands, layout, the **non-negotiable constraints** (time source, transactions, tenant isolation, data), conventions, testing and workflow |
+| [.claude/settings.json](.claude/settings.json) | Permissions. Build, test and read-only git commands are allowed. Database updates, `docker compose down` and `git push` ask first. Reading `.env` files and destructive commands (`down -v`, force-push) are denied. |
+| [docs/plans/](docs/plans) | The requirements analysis and the system design, each approved by the developer before any code was written. The design records how implementation refined it (sections 12–14). |
+
+How the work was run:
+- **Plan first, code second.** The analysis (requirements, ambiguities, invariants, risks) and the design (D1–D14) were written and approved before implementation.
+- **Delivery in 7 approved steps,** each ending with a green `dotnet build` and `dotnet test` and focused commits:
+  1. repo setup
+  2. layered projects
+  3. domain and time source
+  4. persistence
+  5. API
+  6. web app
+  7. documentation
+- **The developer's decisions are recorded where they were made:**
+  - the time-API failure policy (specified by the developer, section 2)
+  - deferring idempotency keys (D6)
+  - Docker Desktop for SQL Server
+  - English documentation
+- **Guardrails in code, not only in prompts:** the system-clock ban, the layering rules and the migration check are enforced by the build and tests. A rule in CLAUDE.md can't be broken silently.
+- **Issues found during development, each fixed and covered by a test:**
+  - Identity's email index wasn't unique. It became a unique filtered index, so concurrent creates can't duplicate an email.
+  - An EF query in the employee directory couldn't be translated.
+  - The SPA fallback route was answering requests for static files.
