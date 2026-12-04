@@ -1,0 +1,123 @@
+# CLAUDE.md
+
+This is a multi-tenant SaaS time clock: employees of customer companies clock in and out of shifts, and payroll will later be computed from the stored data (payroll itself isn't built here). The first customer is in Zurich. Treat this as a production product.
+
+- **Stack:** ASP.NET Core (.NET 10) · EF Core · SQL Server · React (Vite + TypeScript). The backend is the focus; the UI stays simple.
+- **Source of truth for design:** [docs/plans/2026-12-03-attendance-system-analysis.md](docs/plans/2026-12-03-attendance-system-analysis.md) (requirements) and [docs/plans/2026-12-04-system-design.md](docs/plans/2026-12-04-system-design.md) (design, decisions D1 to D14). Read the relevant section before changing behaviour. If code and design disagree, stop and ask; don't silently pick one.
+
+## Commands
+
+```sh
+dotnet build                      # warnings are errors (Directory.Build.props)
+dotnet test                       # unit + integration tests
+docker compose up -d              # local SQL Server (Docker Desktop, Rosetta on Apple Silicon)
+docker compose ps                 # wait for "healthy" before running the API or integration tests
+```
+
+The SDK is pinned in `global.json` (10.0.x). The target framework is set once in `Directory.Build.props`; don't set it per project.
+
+## Layout
+
+Current layout:
+- `src/AttendanceManagement` (class library)
+- `tests/AttendanceManagement.Tests` (xUnit)
+
+Target layout (design section 1); the restructure is the next delivery step:
+
+```
+src/AttendanceManagement.Domain          entities, value objects. No dependencies.
+src/AttendanceManagement.Application     use cases + ports. Depends on Domain only.
+src/AttendanceManagement.Infrastructure  EF Core, Identity, time client. Implements ports.
+src/AttendanceManagement.Api             composition root, minimal-API endpoints, auth.
+tests/AttendanceManagement.UnitTests
+tests/AttendanceManagement.IntegrationTests   WebApplicationFactory + real SQL Server
+web/                                      React SPA
+```
+
+Modules (`Attendance`, `Employees`, `Accounts`, `Tenancy`) are folders inside each layer, not separate projects. Never add a project reference that points "up" (for example Domain → anything, or Application → Infrastructure).
+
+## Non-negotiable rules (approved constraints)
+
+Each rule below was decided with the developer. Changing one needs their explicit approval and an update to `docs/plans` and DECISIONS.md.
+
+### Punch time: external time API only
+- Every Clock In and Clock Out time comes **only** from the external time API for `Europe/Zurich` (`IZurichTimeSource`).
+- **Never** use `DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.Now`, `DateTimeOffset.UtcNow`, `DateTime.Today`, `TimeProvider.System`, or the browser's clock for a punch.
+  - In Domain, Application and Infrastructure these are banned by the analyzer.
+  - The only allowed "now" is `TimeProvider`, injected in the Api layer, for **display-only** values such as `isOverdue` (D11). Those values are never persisted.
+- **No fallback** of any kind:
+  - no server clock
+  - no browser time
+  - no cached or last-known timestamp
+  - no "anchor + stopwatch"
+  - no queue or "stamp later"
+- **Time-client resilience:** a typed `HttpClient` with `Microsoft.Extensions.Http.Resilience`, every value configurable under `TimeProvider:Resilience` and validated with `ValidateOnStart`.
+
+  | Setting | Value |
+  |---|---|
+  | Attempt timeout | 2 s |
+  | Extra retries | up to 2, transient failures only (`HttpRequestException`, 5xx, 408, 429, attempt timeout) |
+  | Backoff | exponential + jitter |
+  | Total timeout | 8 s |
+  | Circuit breaker | on |
+
+- **Failure handling:**
+  - If no valid timestamp is obtained, return **HTTP 503** ProblemDetails (`time_source_unavailable`, `time_source_invalid` or `time_source_inconsistent`) with a clear "NOT recorded, try again" message.
+  - **Create or modify nothing** in the database.
+- **Response validation:** the zone must be `Europe/Zurich`, the instant unambiguous, and the offset +01:00 or +02:00. Never clamp or adjust a timestamp.
+- **Logging:**
+  - Log failed attempts with the provider, attempt number, status or exception type, elapsed time and circuit state.
+  - **Never** log employee names, emails, cookies or tokens. Opaque ids and the trace id are fine.
+
+### Transactions and concurrency
+- **Never** hold a DB transaction, lock or open connection while calling the external time API. The order is: read, then time call, then a single short write.
+- Each punch write is **one single-row statement**. Concurrency is settled by DB constraints (filtered unique index "one open shift per employee", CHECK `ClockOutAt >= ClockInAt`) and the `RowVersion` token, not by locks or `SERIALIZABLE` transactions.
+- **No idempotency keys** in the MVP (D6). Don't add an `Idempotency-Key` header or request-id columns without approval.
+  - Repeated punches get `409` with the current state (`openShift` / `lastShift`).
+  - The SPA never auto-retries punches.
+- Pass `RequestAborted` to the time call. Use `CancellationToken.None` for the write once a valid timestamp is held.
+
+### Tenant isolation
+- **Tenant id source:** the tenant id comes **only** from the authenticated `tenant_id` claim (`ITenantContext`). It never comes from the route, query, body or headers.
+- **Query filters:** every tenant-owned entity has an EF global query filter on `TenantId`. `IgnoreQueryFilters()` is allowed only in seeding and the sign-in lookup, with a comment.
+- **DTOs:** request and response DTOs never contain `TenantId`. `TenantId` is set server-side.
+- **Composite FKs:** they include `TenantId`, so cross-tenant references are impossible in the DB.
+- **Other tenants' resources:** a lookup of another tenant's resource returns **404**, not 403.
+- **Employee endpoints:** they take no employee id; the employee comes from claims.
+
+### Data
+- Punch times are stored as `datetimeoffset` with the provider's Zurich offset, plus the provider name (`ClockInSource` / `ClockOutSource`).
+- Durations are computed from instants, never from wall-clock times. This matters across DST: fall-back night 22:00–06:00 = 9 h.
+- Shifts are never deleted, and no `ON DELETE CASCADE` is used. A forgotten clock-out is never auto-closed.
+
+## Conventions
+
+- **Errors:**
+  - Expected business outcomes are result types, mapped to HTTP in endpoints.
+  - Infrastructure failures (time source) are exceptions, mapped by one `IExceptionHandler` to ProblemDetails with a stable `code`.
+- **Persistence:** Application uses narrow repositories (no `IAppDbContext`, no generic `IRepository<T>`). SQL error translation (2601/2627/547) lives in Infrastructure and is keyed by constraint name.
+- **Ids and contracts:**
+  - Ids are `Guid`s.
+  - JSON is camelCase.
+  - Times are ISO-8601 with an offset.
+  - Durations are `durationSeconds`.
+  - Range filters are Zurich-local dates, inclusive, with a maximum of 62 days.
+- **Secrets:** never committed. Use user-secrets or env vars. The docker-compose SA password is a dev-only default.
+- **Code style:** keep code simple. No MediatR, CQRS, generic repositories or extra projects without a reason recorded in the design.
+
+## Testing
+
+- Every behaviour change comes with tests. Unit tests use fake ports. The time client is tested against a fake `HttpMessageHandler` covering retry, timeout and circuit-breaker behaviour.
+- Integration tests run against real SQL Server, because the filtered unique index, CHECK and FK constraints are part of the logic. They use a fake `IZurichTimeSource`.
+- Must-keep tests:
+  - time failure → 503 and **zero rows written**
+  - parallel clock-ins → exactly one shift
+  - cross-tenant isolation on every endpoint
+  - DST durations
+
+## Workflow
+
+- **Plans:** non-trivial work starts with a plan saved in `docs/plans/YYYY-MM-DD-<topic>.md` and approved by the developer before coding.
+- **Commits:** small, focused commits with descriptive messages. Full history is a deliverable. Don't push or force-push without being asked.
+- **Docs:** record decisions, alternatives, edge cases and limitations in DECISIONS.md. Keep the README's local-setup steps working.
+- **Before saying a task is done:** run `dotnet build` and `dotnet test` and report the real result.
