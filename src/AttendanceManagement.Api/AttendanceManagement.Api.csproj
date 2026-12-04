@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Api: composition root and HTTP surface (endpoints, auth, ProblemDetails).
+    The system clock is NOT banned here, but may be used only through an injected
+    TimeProvider for display-only values (design D11) - never for a punch.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\AttendanceManagement.Application\AttendanceManagement.Application.csproj" />
+    <ProjectReference Include="..\AttendanceManagement.Infrastructure\AttendanceManagement.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

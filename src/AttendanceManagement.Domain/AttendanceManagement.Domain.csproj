@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Domain: entities, value objects and invariants. References nothing. -->
+  <PropertyGroup>
+    <BanSystemClock>true</BanSystemClock>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AttendanceManagement.UnitTests" />
+  </ItemGroup>
+
+</Project>

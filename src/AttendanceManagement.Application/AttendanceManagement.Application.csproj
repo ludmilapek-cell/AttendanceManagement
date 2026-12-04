@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Application: use cases and ports. Depends on Domain only; no EF Core, no ASP.NET Core. -->
+  <PropertyGroup>
+    <BanSystemClock>true</BanSystemClock>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AttendanceManagement.Domain\AttendanceManagement.Domain.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AttendanceManagement.UnitTests" />
+  </ItemGroup>
+
+</Project>

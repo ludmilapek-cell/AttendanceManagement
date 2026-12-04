@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Infrastructure: EF Core, Identity stores, external time client. Implements Application ports. -->
+  <PropertyGroup>
+    <BanSystemClock>true</BanSystemClock>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AttendanceManagement.Application\AttendanceManagement.Application.csproj" />
+    <ProjectReference Include="..\AttendanceManagement.Domain\AttendanceManagement.Domain.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AttendanceManagement.UnitTests" />
+    <InternalsVisibleTo Include="AttendanceManagement.IntegrationTests" />
+  </ItemGroup>
+
+</Project>
