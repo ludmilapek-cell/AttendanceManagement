@@ -485,3 +485,7 @@ $RECYCLE.BIN/
 
 # Claude Code: personal, machine-specific settings (shared settings live in .claude/settings.json)
 .claude/settings.local.json
+
+# SPA build output (web/ builds into the API's wwwroot)
+src/AttendanceManagement.Api/wwwroot/
+web/dist/
