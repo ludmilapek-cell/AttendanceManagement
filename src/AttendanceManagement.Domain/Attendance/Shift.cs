@@ -11,7 +11,7 @@ namespace AttendanceManagement.Domain.Attendance;
 /// clock-out at or after clock-in (also a CHECK constraint), times are never clamped or adjusted,
 /// and a closed shift is never reopened or changed.
 /// </remarks>
-public sealed class Shift
+public sealed class Shift : ITenantOwned
 {
     private Shift()
     {

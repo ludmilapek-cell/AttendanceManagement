@@ -1,7 +1,7 @@
 namespace AttendanceManagement.Domain.Employees;
 
 /// <summary>A person in a tenant who can clock in and out. Linked 1:1 to a login account.</summary>
-public sealed class Employee
+public sealed class Employee : ITenantOwned
 {
     public const int DisplayNameMaxLength = 200;
     public const int EmployeeNumberMaxLength = 50;
