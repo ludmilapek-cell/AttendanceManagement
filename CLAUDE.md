@@ -18,23 +18,25 @@ The SDK is pinned in `global.json` (10.0.x). The target framework is set once in
 
 ## Layout
 
-Current layout:
-- `src/AttendanceManagement` (class library)
-- `tests/AttendanceManagement.Tests` (xUnit)
-
-Target layout (design section 1); the restructure is the next delivery step:
+Layered modular monolith (design section 1, D1):
 
 ```
 src/AttendanceManagement.Domain          entities, value objects. No dependencies.
 src/AttendanceManagement.Application     use cases + ports. Depends on Domain only.
 src/AttendanceManagement.Infrastructure  EF Core, Identity, time client. Implements ports.
 src/AttendanceManagement.Api             composition root, minimal-API endpoints, auth.
-tests/AttendanceManagement.UnitTests
+tests/AttendanceManagement.UnitTests          domain, use cases (fake ports), time client, architecture rules
 tests/AttendanceManagement.IntegrationTests   WebApplicationFactory + real SQL Server
-web/                                      React SPA
+web/                                      React SPA (later step)
 ```
 
-Modules (`Attendance`, `Employees`, `Accounts`, `Tenancy`) are folders inside each layer, not separate projects. Never add a project reference that points "up" (for example Domain → anything, or Application → Infrastructure).
+- **Modules:** `Attendance`, `Employees`, `Accounts` and `Tenancy` are folders inside each layer, not separate projects.
+- **Dependency direction:** never add a project reference that points "up" (for example Domain → anything, or Application → Infrastructure). `tests/AttendanceManagement.UnitTests/Architecture` enforces this.
+- **Package versions** live only in `Directory.Packages.props` (Central Package Management). A `PackageReference` has no `Version`.
+- **System clock ban:**
+  - Domain, Application and Infrastructure set `<BanSystemClock>true</BanSystemClock>`.
+  - `Directory.Build.targets` then applies `BannedSymbols.txt`, so any read of the system clock is build error RS0030.
+  - Don't remove the flag or weaken the list; a unit test guards both.
 
 ## Non-negotiable rules (approved constraints)
 

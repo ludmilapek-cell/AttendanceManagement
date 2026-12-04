@@ -24,8 +24,17 @@ The schema (EF Core migrations) and seed data are added in a later step.
 
 ## Layout
 
-- `src/AttendanceManagement`: class library
-- `tests/AttendanceManagement.Tests`: xUnit unit tests
+| Project | Role |
+|---|---|
+| `src/AttendanceManagement.Domain` | Entities, value objects, invariants. No dependencies. |
+| `src/AttendanceManagement.Application` | Use cases and ports. Depends on Domain only. |
+| `src/AttendanceManagement.Infrastructure` | EF Core, Identity, external time client. |
+| `src/AttendanceManagement.Api` | ASP.NET Core host: endpoints, authentication, composition root. |
+| `tests/AttendanceManagement.UnitTests` | Unit tests and architecture rules. |
+| `tests/AttendanceManagement.IntegrationTests` | API tests with `WebApplicationFactory`. |
+
+The system clock is banned at build time in Domain, Application and Infrastructure. Punch times come only from
+the external Europe/Zurich time API (see [CLAUDE.md](CLAUDE.md)).
 
 ## Build and test
 
