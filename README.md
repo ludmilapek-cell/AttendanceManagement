@@ -1,7 +1,27 @@
 # AttendanceManagement
 
-Multi-tenant time clock (clock in / clock out) built with ASP.NET Core, EF Core, SQL Server and React.
-Design documents live in [docs/plans](docs/plans).
+Multi-tenant SaaS time clock: employees of customer companies clock in and out, and admins manage their company's
+employees and shifts. Built with ASP.NET Core (.NET 10), EF Core, SQL Server and React.
+
+**Every punch time comes only from an external Europe/Zurich time API.** If no valid time can be obtained, the
+punch is refused with `503` and nothing is recorded. The browser and server clocks are never used.
+
+- [DECISIONS.md](DECISIONS.md): decisions and alternatives, the time-API failure policy, edge cases, limitations and production readiness
+- [docs/plans](docs/plans): the requirements analysis and the system design
+- [CLAUDE.md](CLAUDE.md) and [.claude/](.claude): the Claude Code project rules and permissions
+
+## Quick start
+
+With the prerequisites below installed, from the repository root:
+
+```sh
+docker compose up -d                              # SQL Server; wait for "healthy" in `docker compose ps`
+(cd web && npm install && npm run build)          # build the SPA into the API's wwwroot
+dotnet run --project src/AttendanceManagement.Api # migrates + seeds the dev database
+```
+
+Open <http://localhost:5032> and sign in as `anna.muster@alpenblick.test` (employee) or `admin@alpenblick.test`
+(admin), password `Demo-Password-2026`. Punching needs internet access to reach timeapi.io.
 
 ## Prerequisites
 
@@ -126,9 +146,20 @@ the external Europe/Zurich time API (see [CLAUDE.md](CLAUDE.md)).
 ## Build and test
 
 ```sh
-dotnet build
-dotnet test     # integration tests need the SQL Server container to be running
+dotnet build    # warnings are errors; reading the system clock outside the Api project is a build error
+dotnet test     # unit, architecture and integration tests; integration tests need the SQL Server container
+
+cd web
+npm test        # Vitest
+npm run lint    # ESLint + TypeScript
+npm run build
 ```
+
+Integration tests run the real API against real SQL Server, with a fake time source. They cover:
+- a time-API failure returns 503 and writes zero rows
+- parallel clock-ins create exactly one shift
+- cross-tenant isolation on every endpoint
+- authentication, CSRF and rate limits
 
 Integration tests create a throw-away database (`AttendanceManagement_IT_<guid>`) with the real migrations and drop it
 afterwards; they never touch the development database. Set `ATTENDANCE_TEST_SQL` to use another SQL Server.

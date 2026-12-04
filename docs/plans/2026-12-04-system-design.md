@@ -1,7 +1,7 @@
 # Attendance (Time Clock) System: Detailed System Design
 
 - **Date:** 2026-12-04
-- **Status:** Approved. Design only; no implementation yet.
+- **Status:** Approved and implemented. Sections 12–14 record where the implementation refined this design; [DECISIONS.md](../../DECISIONS.md) summarises the decisions for reviewers.
 - **Builds on:** [2026-12-03-attendance-system-analysis.md](2026-12-03-attendance-system-analysis.md). That analysis stays the record of requirements and earlier decisions; this document refines it and doesn't replace it.
 
 ## Context
