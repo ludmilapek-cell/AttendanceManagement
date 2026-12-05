@@ -57,7 +57,7 @@ Inside the process the code is split into **layers**: Domain, Application, Infra
 | `AttendanceManagement.Domain` (existing lib, renamed) | none | Entities (`Tenant`, `Employee`, `Shift`), value objects (`ZurichTimestamp`), domain errors. No EF, no ASP.NET. |
 | `AttendanceManagement.Application` | Domain | Use cases per module (`ClockIn`, `ClockOut`, `GetAttendanceStatus`, `ListShifts`, `CreateEmployee`, `DeactivateEmployee`, …), result types, and **ports**: `IZurichTimeSource`, `ITenantContext`, `ICurrentUser`, `IShiftRepository`, `IEmployeeRepository`, `IUserAccountService` |
 | `AttendanceManagement.Infrastructure` | Application, Domain | `AttendanceDbContext` (EF Core, SQL Server), entity configurations, migrations, repositories (translate SQL errors to results), Identity stores, `ExternalZurichTimeClient` with resilience pipeline and options, dev seeding |
-| `AttendanceManagement.Api` | Application, Infrastructure | `Program.cs` (DI wiring), minimal-API endpoint groups, cookie auth and policies, tenant-context middleware, exception handler that maps to ProblemDetails, rate limiter, health checks, CSRF header check |
+| `AttendanceManagement.Api` | Application, Infrastructure | `Program.cs` (DI wiring), API controllers (minimal-API groups until D16), cookie auth and policies, tenant-context middleware, exception handler that maps to ProblemDetails, rate limiter, health checks, CSRF header check |
 | `tests/AttendanceManagement.UnitTests` (existing, renamed) | Domain, Application, Infrastructure | Domain invariants, DST durations, use cases with fake ports, time-client parsing and resilience against a fake `HttpMessageHandler` |
 | `tests/AttendanceManagement.IntegrationTests` (new) | Api | `WebApplicationFactory`, the real SQL Server from docker-compose with a per-run DB, fake `IZurichTimeSource` |
 | `web/` | n/a | Vite, React and TypeScript SPA |
@@ -644,3 +644,19 @@ Plan: [2026-12-05-review-fixes-payroll-integrity.md](2026-12-05-review-fixes-pay
 - **Forgotten clock-outs are visible.**
   - `GET /api/admin/shifts` also returns open shifts that started before `from`. The employee's own list is unchanged.
   - Shift DTOs get `needsReview`: closed, and longer than `Attendance:OverdueAfterHours`. It is display-only and computed from the two instants, without "now" (like D11).
+
+## 17. Controllers and CI (2026-12-05, D16)
+
+Plan: [2026-12-05-hand-in-fixes.md](2026-12-05-hand-in-fixes.md).
+
+- **D16: controllers instead of minimal APIs.** Decided by the developer.
+  - `AuthController` handles `/api/auth/*` and `/api/me`.
+  - `AttendanceController` handles `/api/attendance/*`, under the `Employee` policy.
+  - `AdminEmployeesController` and `AdminShiftsController` handle `/api/admin/*`, under the `TenantAdmin` policy.
+  - Routes, request and response shapes, status codes and ProblemDetails `code`s are unchanged. The existing integration tests passed without edits.
+  - Every action has exactly one of `[Authorize]` (action or controller) or `[AllowAnonymous]`. The fallback policy still protects anything else.
+  - `[ApiController]` binding errors go through `InvalidModelStateResponseFactory` to `400 validation_failed`.
+  - Actions return `IResult`, so `ApiProblems` and the 503 time-source result are shared with middleware.
+- **The TenantAdmin policy also requires an active employee.** `ActiveEmployeeRequirement` re-reads `IsActive` on each admin request, so a deactivated admin is refused at once instead of after the security-stamp interval.
+- **Clock-in conflict:** if the competing shift is already closed again, the 409 carries `openShift: null` instead of failing with 500.
+- **CI:** `.github/workflows/ci.yml` runs the .NET build and all tests (SQL Server 2022 service container) and the web test, lint and build.

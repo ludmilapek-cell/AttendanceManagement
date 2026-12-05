@@ -140,7 +140,7 @@ shifts; admins also get *Employees* and *Shifts*.
 | `src/AttendanceManagement.Domain` | Entities, value objects, invariants. No dependencies. |
 | `src/AttendanceManagement.Application` | Use cases and ports. Depends on Domain only. |
 | `src/AttendanceManagement.Infrastructure` | EF Core, Identity, external time client. |
-| `src/AttendanceManagement.Api` | ASP.NET Core host: endpoints, authentication, composition root. |
+| `src/AttendanceManagement.Api` | ASP.NET Core host: API controllers, authentication, composition root. |
 | `tests/AttendanceManagement.UnitTests` | Unit tests and architecture rules. |
 | `tests/AttendanceManagement.IntegrationTests` | API tests with `WebApplicationFactory`. |
 | `web/` | React SPA (Vite + TypeScript). Builds into the API's `wwwroot`. |
@@ -149,6 +149,9 @@ The system clock is banned at build time in Domain, Application and Infrastructu
 the external Europe/Zurich time API (see [CLAUDE.md](CLAUDE.md)).
 
 ## Build and test
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the same checks on every push and pull request, with
+SQL Server as a service container.
 
 ```sh
 dotnet build    # warnings are errors; reading the system clock outside the Api project is a build error

@@ -35,7 +35,7 @@ Layered modular monolith (design section 1, D1):
 src/AttendanceManagement.Domain          entities, value objects. No dependencies.
 src/AttendanceManagement.Application     use cases + ports. Depends on Domain only.
 src/AttendanceManagement.Infrastructure  EF Core, Identity, time client. Implements ports.
-src/AttendanceManagement.Api             composition root, minimal-API endpoints, auth.
+src/AttendanceManagement.Api             composition root, API controllers, auth.
 tests/AttendanceManagement.UnitTests          domain, use cases (fake ports), time client, architecture rules
 tests/AttendanceManagement.IntegrationTests   WebApplicationFactory + real SQL Server
 web/                                      React SPA (Vite + TS, React Router, no state library)
@@ -129,7 +129,9 @@ Each rule below was decided with the developer. Changing one needs their explici
   - Durations are `durationSeconds`.
   - Range filters are Zurich-local dates, inclusive, with a maximum of 62 days.
 - **API surface:**
-  - Endpoints are minimal-API groups in `src/AttendanceManagement.Api/<Module>/`.
+  - Endpoints are `[ApiController]` controllers in `src/AttendanceManagement.Api/<Module>/`, routed under `/api` (D16). Actions return `IResult`, so errors go through `ApiProblems`.
+  - Every action has exactly one of `[Authorize(...)]` (on the action or the controller) or `[AllowAnonymous]`; `ControllerConventionsTests` enforces it.
+  - CI (`.github/workflows/ci.yml`) runs the backend build and tests against a SQL Server service, and the web test, lint and build. Keep it green.
   - Auth is a cookie. Non-GET requests need `X-Requested-With: XMLHttpRequest`.
   - The fallback policy requires authentication; mark public endpoints `AllowAnonymous` explicitly.
   - The injected `TimeProvider` also drives cookie expiry. Tests that move a `FakeTimeProvider` forward must sign in again.

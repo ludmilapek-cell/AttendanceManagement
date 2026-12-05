@@ -205,6 +205,7 @@ This trade-off was chosen deliberately. The alternatives either break the constr
 | D13 | `RequestAborted` for the time call, `CancellationToken.None` for the write | One token throughout | Don't wait for a time nobody will see. Never abandon a write once a valid time is held. |
 | D14 | Business outcomes are **result types** mapped to HTTP in endpoints; time-source failures are **exceptions** mapped by one `IExceptionHandler` | Exceptions everywhere; results everywhere | Business outcomes are part of the contract. Infrastructure failures cross layers and are always handled the same way. |
 | D15 | **Second external time provider as a sequential failover:** timeapi.io first, time.now only if it gives no valid time. The 8 s budget is split 4.5 s / 3.5 s. | Single provider; parallel or cross-checked providers; longer timeouts | Keeps punching available through a single-provider outage without ever choosing between times. Each punch records its provider. |
+| D16 | **API controllers** (`[ApiController]`, attribute routes, `[Authorize(Policy)]`, `[EnableRateLimiting]`) instead of minimal-API groups. Decided by the developer on 2026-12-05. Routes, contracts and error codes are unchanged. | Minimal APIs (used until 2026-12-05) | The familiar MVC structure for the team. Authorization and rate limits are visible as attributes on each action, and a reflection test enforces them. Binding errors keep the `validation_failed` contract. |
 
 Smaller decisions made during implementation:
 - **No SQL connection retry-on-failure.** A transparent retry of an INSERT that actually committed would turn a successful clock-in into "409 already clocked in". Transient DB errors surface as 500, and the employee retries manually.
@@ -298,6 +299,7 @@ Each item below was left out on purpose. Each can be added without redesigning w
   - CSP and baseline security headers; HSTS outside Development
   - Data Protection keys in the database
 - **ProblemDetails with stable `code` values,** and health endpoints.
+- **Continuous integration:** GitHub Actions builds and runs all tests (integration tests against a SQL Server 2022 service container) and the web checks on every push and pull request.
 - **Migrations, and automated tests:**
   - backend: unit, architecture and SQL Server integration tests, including the must-keep set (503 with zero writes, parallel clock-ins, cross-tenant isolation, DST)
   - frontend: Vitest tests
@@ -309,7 +311,7 @@ Each item below was left out on purpose. Each can be added without redesigning w
 | Time source | Paid provider with an SLA as primary (keeping a secondary); confirm the secondary's terms; alert on circuit-open, failovers and the 503 rate | Availability of punching (section 2) |
 | Corrections | Audited manual correction workflow (who, when, why, original value) | Outages and forgotten clock-outs need a lawful recovery path |
 | Hosting | Managed SQL Server with point-in-time restore and tested backups; Swiss data residency (e.g. Azure Switzerland North); secrets in a vault; TLS everywhere | Payroll data, revFADP/nDSG |
-| Delivery | CI running build, tests (with a SQL Server service) and `npm` checks; migrations applied as a separate, reviewed deployment step (not on app start); READ_COMMITTED_SNAPSHOT set by the database setup | Safe, repeatable releases |
+| Delivery | CI is in place (build, tests, `npm` checks). Still needed: a deployment pipeline with migrations applied as a separate, reviewed deployment step (not on app start); READ_COMMITTED_SNAPSHOT set by the database setup | Safe, repeatable releases |
 | Observability | OpenTelemetry traces and metrics (punch latency, time-provider attempts, circuit state); central logs with the trace id; dashboards and alerts | Diagnose problems without logging personal data |
 | Scale-out | Distributed rate limiting (e.g. Redis or the gateway); the Data Protection key ring encrypted at rest | Several instances behind a load balancer |
 | Accounts | Password reset and invitation emails, MFA or per-tenant SSO (OIDC), platform-admin tenant onboarding | Real users |
