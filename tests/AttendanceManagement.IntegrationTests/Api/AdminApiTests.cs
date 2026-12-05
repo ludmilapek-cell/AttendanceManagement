@@ -210,4 +210,52 @@ public class AdminApiTests(ApiTestHost host)
         Assert.False(shift.GetProperty("isOverdue").GetBoolean());
         employee.Dispose();
     }
+
+    [Fact]
+    public async Task A_deactivated_admin_loses_admin_access_immediately()
+    {
+        using var admin = await host.LoginAsync(ApiTestHost.AlpenblickAdmin);
+        var email = $"{Guid.NewGuid():N}@it.test";
+        using var created = await admin.PostAsJsonAsync("/api/admin/employees", new
+        {
+            email, displayName = "Second Admin", initialPassword = "Initial-Password-1", isAdmin = true,
+        });
+        var id = (await created.JsonAsync()).GetProperty("id").GetGuid();
+        using var second = await host.LoginAsync(email, "Initial-Password-1");
+        using (var before = await second.GetAsync("/api/admin/employees"))
+        {
+            Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+        }
+
+        using var deactivated = await admin.PostAsync($"/api/admin/employees/{id}/deactivate", null);
+        Assert.Equal(HttpStatusCode.NoContent, deactivated.StatusCode);
+
+        // Same cookie, well within the security-stamp interval: admin reads and writes are refused at once.
+        using var read = await second.GetAsync("/api/admin/employees");
+        using var write = await second.PostAsJsonAsync("/api/admin/employees", new
+        {
+            email = $"{Guid.NewGuid():N}@it.test", displayName = "Should not exist", initialPassword = "Initial-Password-1", isAdmin = false,
+        });
+        await read.AssertProblemAsync(HttpStatusCode.Forbidden, "forbidden");
+        await write.AssertProblemAsync(HttpStatusCode.Forbidden, "forbidden");
+    }
+
+    [Fact]
+    public async Task A_deactivated_users_session_ends_after_the_security_stamp_interval()
+    {
+        var (employee, id, _) = await host.NewEmployeeAsync();
+        using var admin = await host.LoginAsync(ApiTestHost.AlpenblickAdmin);
+        (await admin.PostAsync($"/api/admin/employees/{id}/deactivate", null)).Dispose();
+
+        using (var stillSignedIn = await employee.GetAsync("/api/me"))
+        {
+            Assert.Equal(HttpStatusCode.OK, stillSignedIn.StatusCode); // until the next security-stamp check
+        }
+
+        host.DisplayClock.Advance(TimeSpan.FromMinutes(2)); // past Auth:SecurityStampValidationMinutes (1)
+
+        using var afterInterval = await employee.GetAsync("/api/me");
+        await afterInterval.AssertProblemAsync(HttpStatusCode.Unauthorized, "unauthenticated");
+        employee.Dispose();
+    }
 }

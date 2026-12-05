@@ -50,7 +50,9 @@ internal static class AuthServiceCollectionExtensions
         services.AddAuthorizationBuilder()
             .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
             .AddPolicy(AuthPolicies.Employee, p => p.RequireAuthenticatedUser().RequireClaim(AppClaimTypes.EmployeeId))
-            .AddPolicy(AuthPolicies.TenantAdmin, p => p.RequireAuthenticatedUser().RequireRole(AppRoles.TenantAdmin));
+            .AddPolicy(AuthPolicies.TenantAdmin, p => p.RequireAuthenticatedUser().RequireRole(AppRoles.TenantAdmin)
+                .AddRequirements(new ActiveEmployeeRequirement()));
+        services.AddScoped<IAuthorizationHandler, ActiveEmployeeHandler>();
 
         return services;
     }
