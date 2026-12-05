@@ -15,6 +15,12 @@ public abstract record ClockInResult
     public sealed record AlreadyClockedIn(Shift OpenShift) : ClockInResult;
 
     public sealed record EmployeeInactive : ClockInResult;
+
+    /// <summary>
+    /// The provider's time is earlier than the previous shift's clock-out (provider skew or clock step), so the new
+    /// shift would overlap it. Nothing was written.
+    /// </summary>
+    public sealed record TimeInconsistent(Guid PreviousShiftId) : ClockInResult;
 }
 
 /// <summary>Expected outcomes of a clock-out. Time-provider failures are exceptions instead (HTTP 503).</summary>

@@ -68,6 +68,40 @@ public class AttendanceServiceTests
         Assert.IsType<ClockInResult.EmployeeInactive>(await _service.ClockInAsync(Guid.NewGuid(), default));
     }
 
+    private Shift ClosedShift(int inHour, int outHour, int outMinute = 0)
+    {
+        var shift = Shift.Open(TenantId, _employee.Id, Zurich.Timestamp(2026, 12, 4, inHour, 0, 1)).WithId();
+        Assert.Equal(CloseShiftResult.Closed, shift.Close(Zurich.Timestamp(2026, 12, 4, outHour, outMinute, 1)));
+        return shift;
+    }
+
+    [Fact]
+    public async Task Clock_in_earlier_than_the_previous_clock_out_is_refused_and_nothing_is_written()
+    {
+        var previous = ClosedShift(8, 12, 30);
+        _shifts.Latest = previous;
+        _time.Next.Enqueue(Zurich.Timestamp(2026, 12, 4, 12, 29, 1, "time.now"));
+
+        var result = await _service.ClockInAsync(_employee.Id, default);
+
+        Assert.Equal(previous.Id, Assert.IsType<ClockInResult.TimeInconsistent>(result).PreviousShiftId);
+        Assert.Equal(1, _time.Calls); // no other provider is asked for a time that "fits" (no time shopping)
+        Assert.Empty(_shifts.Added);
+        Assert.Empty(_shifts.WriteTokens);
+    }
+
+    [Theory]
+    [InlineData(30)] // the same instant as the previous clock-out: shifts touch but don't overlap
+    [InlineData(31)]
+    public async Task Clock_in_at_or_after_the_previous_clock_out_is_recorded(int minute)
+    {
+        _shifts.Latest = ClosedShift(8, 12, 30);
+        _time.Next.Enqueue(Zurich.Timestamp(2026, 12, 4, 12, minute, 1));
+
+        Assert.IsType<ClockInResult.ClockedIn>(await _service.ClockInAsync(_employee.Id, default));
+        Assert.Single(_shifts.Added);
+    }
+
     [Fact]
     public async Task When_the_time_provider_fails_nothing_is_written()
     {

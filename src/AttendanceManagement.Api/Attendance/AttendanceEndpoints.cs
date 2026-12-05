@@ -48,7 +48,8 @@ internal static class AttendanceEndpoints
                 : ApiProblems.NotFound());
     }
 
-    private static async Task<IResult> ClockInAsync(HttpContext http, AttendanceService service, ShiftMapper mapper)
+    private static async Task<IResult> ClockInAsync(
+        HttpContext http, AttendanceService service, ShiftMapper mapper, ILoggerFactory loggerFactory)
     {
         // RequestAborted cancels the time call if the client leaves; the write itself is never cancelled (D13).
         return await service.ClockInAsync(http.User.GetEmployeeId(), http.RequestAborted) switch
@@ -57,6 +58,8 @@ internal static class AttendanceEndpoints
             ClockInResult.AlreadyClockedIn r => ApiProblems.Problem(StatusCodes.Status409Conflict, "already_clocked_in",
                 "You are already clocked in.", extra: new Dictionary<string, object?> { ["openShift"] = mapper.ToDto(r.OpenShift) }),
             ClockInResult.EmployeeInactive => EmployeeInactive(),
+            ClockInResult.TimeInconsistent r => TimeInconsistent(
+                () => ApiLog.ClockInBeforePreviousClockOut(Logger(loggerFactory), r.PreviousShiftId)),
             _ => throw new InvalidOperationException("Unknown clock-in result."),
         };
     }
@@ -74,8 +77,7 @@ internal static class AttendanceEndpoints
             case ClockOutResult.EmployeeInactive:
                 return EmployeeInactive();
             case ClockOutResult.TimeInconsistent r:
-                ApiLog.ClockOutBeforeClockIn(loggerFactory.CreateLogger("AttendanceManagement.Api.Attendance"), r.ShiftId);
-                return new TimeSourceProblemResult("time_source_inconsistent", TimeSpan.FromSeconds(5));
+                return TimeInconsistent(() => ApiLog.ClockOutBeforeClockIn(Logger(loggerFactory), r.ShiftId));
             default:
                 throw new InvalidOperationException("Unknown clock-out result.");
         }
@@ -90,6 +92,14 @@ internal static class AttendanceEndpoints
         null => ApiProblems.Validation("from", "'from' and 'to' are required (dates as yyyy-MM-dd, Europe/Zurich)."),
         _ => ApiProblems.InvalidRange(),
     };
+
+    private static ILogger Logger(ILoggerFactory loggerFactory) => loggerFactory.CreateLogger("AttendanceManagement.Api.Attendance");
+
+    private static IResult TimeInconsistent(Action log)
+    {
+        log();
+        return new TimeSourceProblemResult("time_source_inconsistent", TimeSpan.FromSeconds(5));
+    }
 
     private static IResult EmployeeInactive() =>
         ApiProblems.Problem(StatusCodes.Status403Forbidden, "employee_inactive", "Your employee account is inactive.");

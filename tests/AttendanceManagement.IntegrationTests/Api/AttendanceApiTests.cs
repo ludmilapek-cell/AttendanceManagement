@@ -131,6 +131,27 @@ public class AttendanceApiTests : IDisposable
     }
 
     [Fact]
+    public async Task Clock_in_earlier_than_the_previous_clock_out_returns_503_and_creates_no_overlapping_shift()
+    {
+        var (client, _, _) = await _host.NewEmployeeAsync();
+        _host.Time.NextValue = new DateTimeOffset(2026, 12, 4, 9, 0, 0, TimeSpan.FromHours(1));
+        (await client.PostAsync("/api/attendance/clock-in", null)).Dispose();
+        _host.Time.NextValue = new DateTimeOffset(2026, 12, 4, 12, 30, 0, TimeSpan.FromHours(1));
+        (await client.PostAsync("/api/attendance/clock-out", null)).Dispose();
+        _host.Time.NextValue = new DateTimeOffset(2026, 12, 4, 12, 29, 59, TimeSpan.FromHours(1)); // e.g. provider skew
+
+        using var response = await client.PostAsync("/api/attendance/clock-in", null);
+
+        var problem = await response.AssertProblemAsync(HttpStatusCode.ServiceUnavailable, "time_source_inconsistent");
+        Assert.Contains("NOT recorded", problem.GetProperty("detail").GetString(), StringComparison.Ordinal);
+        using var shifts = await client.GetAsync("/api/attendance/shifts?from=2026-12-04&to=2026-12-04");
+        Assert.Equal(1, (await shifts.JsonAsync()).GetProperty("items").GetArrayLength());
+        using var status = await client.GetAsync("/api/attendance/status");
+        Assert.Equal("clockedOut", (await status.JsonAsync()).GetProperty("state").GetString());
+        client.Dispose();
+    }
+
+    [Fact]
     public async Task Ten_parallel_clock_ins_create_exactly_one_shift()
     {
         var (client, _, _) = await _host.NewEmployeeAsync();

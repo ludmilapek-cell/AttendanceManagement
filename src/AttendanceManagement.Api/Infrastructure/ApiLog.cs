@@ -17,4 +17,8 @@ internal static partial class ApiLog
     [LoggerMessage(EventId = 2101, Level = LogLevel.Warning,
         Message = "Clock-out for shift {ShiftId} rejected: provider time is earlier than the clock-in. Nothing was written")]
     public static partial void ClockOutBeforeClockIn(ILogger logger, Guid shiftId);
+
+    [LoggerMessage(EventId = 2102, Level = LogLevel.Warning,
+        Message = "Clock-in rejected: provider time is earlier than the clock-out of shift {ShiftId}. Nothing was written")]
+    public static partial void ClockInBeforePreviousClockOut(ILogger logger, Guid shiftId);
 }

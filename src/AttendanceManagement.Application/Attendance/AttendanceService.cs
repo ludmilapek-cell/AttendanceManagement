@@ -24,7 +24,17 @@ public sealed class AttendanceService(IEmployeeRepository employees, IShiftRepos
             return new ClockInResult.AlreadyClockedIn(open); // no time call needed
         }
 
+        // No shift is open, so the latest shift (if any) is closed: the new one must not start before it ended.
+        var previous = await shifts.FindLatestAsync(employeeId, cancellationToken);
+
         var now = await timeSource.GetCurrentAsync(cancellationToken);
+
+        if (previous?.ClockOutAt is { } previousClockOut && now.Value < previousClockOut)
+        {
+            // Provider skew (consecutive punches from different providers) or a clock step. Overlapping shifts
+            // would pay the same time twice, so nothing is written and nothing is clamped (no other provider is asked).
+            return new ClockInResult.TimeInconsistent(previous.Id);
+        }
 
         var shift = Shift.Open(employee.TenantId, employee.Id, now);
         return await shifts.AddOpenShiftAsync(shift, CancellationToken.None) switch
