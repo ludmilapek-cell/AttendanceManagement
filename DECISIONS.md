@@ -99,6 +99,7 @@ A response is accepted only if all of these hold:
 - the offset matches the provider's DST flag
 - the offset matches the tz rules for that instant
 - for time.now: its `utc_offset`, `utc_datetime` and `unixtime` fields agree with the local time (within 1 s)
+- the response doesn't come from a cache: requests send `Cache-Control: no-cache, no-store` and `Pragma: no-cache`, and a response with an `Age` header above 0 is refused. A cached answer would be an old time that passes every other check. (Checked 2026-12-05: neither provider sends `Age`; time.now's CDN reports `BYPASS`.)
 
 Anything else is `time_source_invalid`. Timestamps are **never clamped or adjusted**.
 
@@ -109,6 +110,7 @@ Anything else is `time_source_invalid`. Timestamps are **never clamped or adjust
 | Neither provider gave a valid time, and at least one was unavailable (timeout, retries exhausted, circuit open, DNS or TLS failure) | 503 + `Retry-After` | `time_source_unavailable` | unchanged |
 | Both providers answered with malformed or implausible data | 503 + `Retry-After` | `time_source_invalid` | unchanged |
 | Provider time earlier than the open shift's clock-in | 503 | `time_source_inconsistent` | unchanged; the shift stays open |
+| Provider time earlier than the previous shift's clock-out (the new shift would overlap it) | 503 | `time_source_inconsistent` | unchanged; no shift is created |
 
 - **Message to the employee:** *"Your clock-in was NOT recorded. Please try again in a moment."*
 - **`Retry-After`:** the shorter break duration if both circuits are open; otherwise 5 s.
@@ -228,11 +230,14 @@ Smaller decisions made during implementation:
 | Both time APIs down, slow or returning garbage | `503`, nothing written, the employee is told it was NOT recorded | Section 2; integration tests assert zero rows |
 | Clock-in from timeapi.io, clock-out from time.now | Allowed; each punch keeps its own source. The duration can be off by the providers' clock difference (normally well under 1 s). | D15 |
 | Provider time earlier than the clock-in (clock step or skew) | `503 time_source_inconsistent`, the shift stays open, the event is logged | Domain check plus CHECK `ClockOutAt >= ClockInAt` |
+| Clock-in earlier than the previous clock-out (provider skew between timeapi.io and time.now, or a clock step) | `503 time_source_inconsistent`, nothing written, logged (event 2102). Overlapping shifts would pay the same time twice. Equal instants are allowed. Not re-asked from the other provider (no time shopping). | `AttendanceService.ClockInAsync`; unit and integration tests |
+| A cached time response (CDN or proxy) | `time_source_invalid`; the primary fails over as for any invalid payload | `no-cache` request headers, `Age` check; unit tests |
 | Night shift on the DST fall-back night, 22:00–06:00 | 9 h | Durations are differences between instants; unit tests for 9 h and 7 h |
-| Repeated hour when clocks go back (02:00–02:59 twice) | Unambiguous: the provider's explicit offset distinguishes the two | Offset validation in `ZurichTimestamp` |
+| Repeated hour when clocks go back (02:00–02:59 twice) | Unambiguous: the provider's explicit offset distinguishes the two. Ordering and the overlap check use instants, so 02:10+01:00 correctly comes after 02:45+02:00. | Offset validation in `ZurichTimestamp`; API test |
 | Shift across midnight | Stored as two instants. Listed under its clock-in date (Zurich). | A11 |
-| Forgotten clock-out | Never auto-closed. Flagged *overdue* after 16 h for the employee and the admin. | D11 |
+| Forgotten clock-out | Never auto-closed. Flagged *overdue* after 16 h for the employee and the admin. The admin shift list always includes open shifts that started before the chosen range. Once closed, a shift longer than 16 h is flagged `needsReview` ("Check") for payroll. | D11; API tests |
 | Deactivating an employee who is clocked in | Refused with `409 employee_has_open_shift` | A10 |
+| Admin deactivates while the employee's clock-in waits for the time API | The clock-in re-checks `IsActive` right before its insert and is refused (`403`). If the insert still wins, the deactivation sees the open shift afterwards, undoes itself and returns `409 employee_has_open_shift`. No inactive employee is left with a shift they can't close. | `AttendanceService`, `EmployeeAdminService`; unit tests and an API race test |
 | Admin deactivates themselves | Refused with `409 cannot_deactivate_self`, so a tenant can't lock itself out | `EmployeeAdminService` |
 | A deactivated employee still holds a valid cookie | Punches are refused immediately (`403 employee_inactive`); the session ends at the next security-stamp check (1 min) | Use cases re-check `IsActive` |
 | Admin uses another tenant's employee id | `404 not_found` on every admin endpoint, so the id's existence isn't revealed | Query filters; integration tests on each endpoint |
@@ -275,7 +280,9 @@ Each item below was left out on purpose. Each can be added without redesigning w
 7. **A deactivated employee's existing session lives on for up to 1 minute** for read endpoints. Punching stops immediately.
 8. **Transient database errors are not retried** (section 3). They surface as 500 and the user retries.
 9. **The `Tenant.IsActive` flag** blocks sign-in, but no endpoint or UI changes it yet.
-10. **Local development only:** the SQL Server image is amd64. On Apple Silicon it needs Docker Desktop with Rosetta (see the README).
+10. **Overlap protection is in the application, not the database.** A clock-in is checked against the previous clock-out read before the time call. A second device would have to complete a whole clock-in and clock-out during that call to slip past it. A database guarantee would need triggers or locks (rejected in D12).
+11. **Deactivation vs clock-in leaves a window of milliseconds.** If a clock-in's insert lands after both re-checks, an inactive employee has an open shift. The admin sees it as clocked in and can reactivate them so they can clock out. Letting inactive employees clock out would close this fully; that design change was not approved (2026-12-05).
+12. **Local development only:** the SQL Server image is amd64. On Apple Silicon it needs Docker Desktop with Rosetta (see the README).
 
 ## 8. Production readiness
 

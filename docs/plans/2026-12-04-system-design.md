@@ -311,7 +311,7 @@ General conventions:
 | Method & path | Request | Success | Errors |
 |---|---|---|---|
 | `GET /api/attendance/status` | none | `200 { state: "clockedIn" \| "clockedOut", openShift?: Shift }` | `401`, `403` |
-| `POST /api/attendance/clock-in` | **no body** | `201 Shift` + `Location` | `403 employee_inactive`, `409 already_clocked_in` (body includes `openShift`), `429`, `503 time_source_unavailable` (+`Retry-After` when known), `503 time_source_invalid` |
+| `POST /api/attendance/clock-in` | **no body** | `201 Shift` + `Location` | `403 employee_inactive`, `409 already_clocked_in` (body includes `openShift`), `429`, `503 time_source_unavailable` (+`Retry-After` when known), `503 time_source_invalid`, `503 time_source_inconsistent` (the time is earlier than the previous clock-out; section 16) |
 | `POST /api/attendance/clock-out` | **no body** | `200 Shift` | `403 employee_inactive`, `409 not_clocked_in` (body includes `lastShift`, or null), `429`, `503 time_source_unavailable` (+`Retry-After` when known), `503 time_source_invalid`, `503 time_source_inconsistent` |
 | `GET /api/attendance/shifts?from&to` | query | `200 { items: Shift[] }`, newest first | `400 range_too_large` / `validation_failed` |
 
@@ -320,7 +320,7 @@ General conventions:
 ```json
 { "id": "…", "clockInAt": "2026-12-04T08:01:12.34+01:00", "clockInSource": "worldtimeapi",
   "clockOutAt": null, "clockOutSource": null, "durationSeconds": null,
-  "isOpen": true, "isOverdue": false }
+  "isOpen": true, "isOverdue": false, "needsReview": false }
 ```
 
 **Admin** (policy `TenantAdmin`, scoped to the caller's tenant)
@@ -369,11 +369,14 @@ Shared request pipeline:
       └ missing/inactive → 403 employee_inactive
    b. open = Shifts.FindOpen(employee)
       └ found → 409 already_clocked_in { openShift }. No time call (saves quota).
+   c. previous = Shifts.FindLatest(employee)                     -- closed, since none is open
 2. Time phase (NO DB connection or transaction held)
    ts = await timeSource.GetCurrentAsync(ct = RequestAborted)
       └ TimeSourceUnavailableException → 503 time_source_unavailable (+Retry-After)
       └ TimeSourceInvalidResponseException → 503 time_source_invalid
       → nothing has been written
+   ts < previous.ClockOutAt → 503 time_source_inconsistent (overlap), nothing written (section 16)
+   Employees.IsActive(employee) re-read → inactive → 403 employee_inactive (section 16)
 3. Write phase (one INSERT = one implicit, short transaction)
    shift = Shift.Open(tenant, employee, ts)
    result = shiftRepo.AddOpenShiftAsync(shift, CancellationToken.None)
@@ -628,3 +631,16 @@ The plan is [2026-12-05-secondary-time-provider.md](2026-12-05-secondary-time-pr
   - `Secondary:Enabled = false` restores the single-provider policy.
 - **Attribution:** the web app footer links both providers.
 
+## 16. Review fixes (2026-12-05)
+
+Plan: [2026-12-05-review-fixes-payroll-integrity.md](2026-12-05-review-fixes-payroll-integrity.md). These fixes add no time source, fallback or transaction.
+
+- **No overlapping shifts.** A clock-in reads the latest (closed) shift with the open-shift check. After the time call, a time earlier than its `ClockOutAt` returns `503 time_source_inconsistent` and writes nothing. This is the same rule as a clock-out before the clock-in. Equal instants are allowed. The other provider isn't asked (no time shopping, D15). It matters since D15, because consecutive punches can come from providers with different clocks.
+- **Deactivation vs clock-in race.**
+  - A clock-in re-reads `IsActive` (fresh, untracked: `IEmployeeRepository.IsActiveAsync`) right before its insert.
+  - `DeactivateAsync` checks for an open shift again after saving. If a concurrent clock-in won, it reactivates the employee and returns `409 employee_has_open_shift`.
+  - Clock-out still requires an active employee. Allowing it for inactive employees was proposed and not approved.
+- **No cached time.** Both providers are asked with `Cache-Control: no-cache, no-store` and `Pragma: no-cache`. A response with `Age` > 0 is `time_source_invalid`, so the primary fails over.
+- **Forgotten clock-outs are visible.**
+  - `GET /api/admin/shifts` also returns open shifts that started before `from`. The employee's own list is unchanged.
+  - Shift DTOs get `needsReview`: closed, and longer than `Attendance:OverdueAfterHours`. It is display-only and computed from the two instants, without "now" (like D11).

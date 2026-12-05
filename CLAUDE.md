@@ -113,6 +113,8 @@ Each rule below was decided with the developer. Changing one needs their explici
 - Punch times are stored as `datetimeoffset` with the provider's Zurich offset, plus the provider name (`ClockInSource` / `ClockOutSource`).
 - Durations are computed from instants, never from wall-clock times. This matters across DST: fall-back night 22:00–06:00 = 9 h.
 - Shifts are never deleted, and no `ON DELETE CASCADE` is used. A forgotten clock-out is never auto-closed.
+- Shifts never overlap: a clock-in earlier than the previous clock-out is refused (`503 time_source_inconsistent`, nothing written), never clamped.
+- Never accept a cached time: requests send `Cache-Control: no-cache, no-store`, and a response with `Age` > 0 is `time_source_invalid`.
 
 ## Conventions
 
