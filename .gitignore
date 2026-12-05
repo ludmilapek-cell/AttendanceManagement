@@ -3,8 +3,13 @@
 ##
 ## Get latest from `dotnet new gitignore`
 
-# dotenv files
+# dotenv files (keep a committed example only)
 .env
+.env.*
+!.env.example
+
+# Local, uncommitted app settings (may hold secrets)
+appsettings.*.local.json
 
 # User-specific files
 *.rsuser
