@@ -5,7 +5,7 @@ missing before paying customers can use it.
 
 Two detailed documents sit behind it:
 - the requirements analysis, [docs/plans/2026-12-03-attendance-system-analysis.md](docs/plans/2026-12-03-attendance-system-analysis.md), with assumptions A1–A12
-- the system design, [docs/plans/2026-12-04-system-design.md](docs/plans/2026-12-04-system-design.md), with decisions D1–D14 and implementation notes
+- the system design, [docs/plans/2026-12-04-system-design.md](docs/plans/2026-12-04-system-design.md), with decisions D1–D15 and implementation notes
 
 ## Contents
 
@@ -35,7 +35,7 @@ mechanisms enforce the constraint:
 | Punch endpoints take **no request body**. The client can't send a time, an employee id or a tenant id. | `Api/Attendance/AttendanceEndpoints.cs` |
 | The only punch time type is `ZurichTimestamp`. It can be created only with a Zurich offset (+01:00 or +02:00) that matches the tz rules for that instant, plus the provider name. | `Domain/Time/ZurichTimestamp.cs` |
 | **Build-time ban:** `DateTime.Now/UtcNow/Today`, `DateTimeOffset.Now/UtcNow` and `TimeProvider.System` are banned by an analyzer in Domain, Application and Infrastructure. Any use is build error RS0030, and a unit test keeps the ban list from being weakened. | `BannedSymbols.txt`, `Directory.Build.targets` |
-| **No fallback of any kind:** no server clock, browser time, cached or last-known value, "anchor + stopwatch", or queue. | `Infrastructure/Time` |
+| **No fallback except a second external provider:** no server clock, browser time, cached or last-known value, "anchor + stopwatch", or queue. If the primary (timeapi.io) gives no valid time, the secondary (time.now) is asked. | `Infrastructure/Time` |
 | A failed time lookup writes nothing and returns `503`. | Section 2 |
 
 "Now" is used in exactly two places, and neither is a punch:
@@ -54,23 +54,41 @@ read (no transaction)  →  time API call (no DB connection held)  →  one sing
 ```
 
 1. **Read:** load the employee and their open shift. If the state is already wrong, answer `409` before calling the time API, to save provider quota.
-2. **Time call:** `IZurichTimeSource.GetCurrentAsync(RequestAborted)`. No database transaction, lock or connection is held during the call, so a slow provider can't block other employees or exhaust the connection pool.
+2. **Time call:** `IZurichTimeSource.GetCurrentAsync(RequestAborted)`. The primary provider is asked first, and the secondary only if the primary gives no valid time (see *Two providers* below). No database transaction, lock or connection is held during the call, so a slow provider can't block other employees or exhaust the connection pool.
 3. **Write:** one statement with `CancellationToken.None`. Once a valid time is held, a client disconnect doesn't leave the punch half-done.
 
-### Resilience settings (all under `TimeProvider:Resilience`, validated at startup)
+### Two providers: primary, then secondary (added 2026-12-05, D15)
 
-| Setting | Value | Why |
-|---|---|---|
-| Attempt timeout | 2 s | The provider normally answers in 0.3–1.2 s |
-| Retries | up to 2, transient failures only (`HttpRequestException`, 5xx, 408, 429, attempt timeout); exponential backoff with jitter | A free provider fails intermittently. Jitter avoids synchronized retries. |
-| Total timeout | 8 s | The hard upper bound on how long an employee waits |
-| Circuit breaker | opens at 50 % failures (at least 4 calls in 30 s) for 15 s | During an outage, punches fail fast instead of each waiting 8 s |
-| Provider `Retry-After` | ignored | Keeps the worst case bounded by our own settings |
+- **Primary: timeapi.io.** Always asked first.
+- **Secondary: time.now.** Asked **only** when the primary gave no valid time: unavailable (timeout, retries exhausted, circuit open, transport error, error status) or an invalid response.
+- **No "time shopping".** The two are never both asked so that one answer can be picked, and a valid primary time is never replaced.
+  - The secondary is not asked on `time_source_inconsistent` (a valid time that is earlier than the clock-in), because asking for a time that "fits better" would be choosing the time.
+  - It is not asked when the employee's request was cancelled.
+- **Each punch stores the provider that answered** in `ClockInSource` / `ClockOutSource`.
+- **Why:** on 2026-12-05 timeapi.io answered in 4–10 s, or not at all, for more than 10 minutes, and every punch was refused. With the secondary, punches during such an outage take about 4.5 s until the primary's circuit opens, then about 0.3 s.
+- **The plan and alternatives:** [docs/plans/2026-12-05-secondary-time-provider.md](docs/plans/2026-12-05-secondary-time-provider.md).
+
+### Resilience settings (under `TimeProvider`, validated at startup)
+
+Each provider has its own HttpClient, retry policy and circuit breaker:
+
+| Setting | Primary (timeapi.io) | Secondary (time.now) | Why |
+|---|---|---|---|
+| Attempt timeout | 2 s | 1.5 s | They normally answer in 0.3–1.2 s and about 0.3 s |
+| Retries (transient only: `HttpRequestException`, 5xx, 408, 429, attempt timeout), exponential backoff with jitter | 1 | 1 | Free providers fail intermittently. Jitter avoids synchronized retries. |
+| Provider budget | 4.5 s | 3.5 s | Together they fit the approved 8 s |
+| Circuit breaker | 50 % failures (at least 4 calls in 30 s) opens it for 15 s | same | During an outage, that provider is skipped instantly |
+| **Overall total** | **8 s** | | The hard upper bound on how long an employee waits |
+| Provider `Retry-After` | ignored | ignored | Keeps the worst case bounded by our own settings |
 
 Startup validation (`ValidateOnStart`) rejects inconsistent values:
-- the total timeout must be at least the attempt timeout
-- the sampling window must be at least twice the attempt timeout
-- the base URL must be HTTPS
+- the providers' budgets must add up to at most the overall total
+- each budget must be at least its attempt timeout
+- each sampling window must be at least twice its attempt timeout
+- both base URLs must be HTTPS
+- the two provider names must differ
+
+With `TimeProvider:Secondary:Enabled = false`, the system behaves as originally built: one provider, which can then be given 2 retries and the full 8 s.
 
 ### Response validation
 
@@ -80,6 +98,7 @@ A response is accepted only if all of these hold:
 - the offset is +01:00 or +02:00
 - the offset matches the provider's DST flag
 - the offset matches the tz rules for that instant
+- for time.now: its `utc_offset`, `utc_datetime` and `unixtime` fields agree with the local time (within 1 s)
 
 Anything else is `time_source_invalid`. Timestamps are **never clamped or adjusted**.
 
@@ -87,27 +106,41 @@ Anything else is `time_source_invalid`. Timestamps are **never clamped or adjust
 
 | Situation | HTTP | `code` | Database |
 |---|---|---|---|
-| Timeout, retries exhausted, circuit open, DNS or TLS failure | 503 + `Retry-After` | `time_source_unavailable` | unchanged |
-| Malformed or implausible response | 503 + `Retry-After` | `time_source_invalid` | unchanged |
+| Neither provider gave a valid time, and at least one was unavailable (timeout, retries exhausted, circuit open, DNS or TLS failure) | 503 + `Retry-After` | `time_source_unavailable` | unchanged |
+| Both providers answered with malformed or implausible data | 503 + `Retry-After` | `time_source_invalid` | unchanged |
 | Provider time earlier than the open shift's clock-in | 503 | `time_source_inconsistent` | unchanged; the shift stays open |
 
 - **Message to the employee:** *"Your clock-in was NOT recorded. Please try again in a moment."*
-- **`Retry-After`:** the circuit's break duration while it is open; otherwise 5 s.
+- **`Retry-After`:** the shorter break duration if both circuits are open; otherwise 5 s.
 - **Logging:**
-  - Each failed attempt, each circuit transition and each final failure is logged (events 1001–1006), with the provider, attempt number, status or exception type, elapsed time and circuit state.
+  - Each failed attempt, each circuit transition and each provider failure is logged (events 1001–1006), with the provider, attempt number, status or exception type, elapsed time and circuit state.
+  - Each failover (1007) and each final "NOT recorded" failure (1008) is logged too.
   - The time client doesn't know who is punching, so no employee data can reach those log lines.
   - HttpClient header logging is redacted.
 
 ### Provider choice
 
-**timeapi.io** (`GET /api/timezone/zone?timeZone=Europe%2FZurich`) was chosen after a trial on 2026-12-04.
+**Primary: timeapi.io** (`GET /api/timezone/zone?timeZone=Europe%2FZurich`), chosen after a trial on 2026-12-04.
 - **Why it fits:** it returns the local time **with an explicit UTC offset**, so the instant is unambiguous even in the repeated hour when clocks go back.
-- **worldtimeapi.org** was rejected: it reset every connection during the trial.
+- **worldtimeapi.org** was rejected: it reset every connection during the trial, and it was still unreachable on 2026-12-05.
+
+**Secondary: time.now** (`GET /developer/api/timezone/Europe/Zurich`), chosen on 2026-12-05.
+- **Why it fits:**
+  - 10/10 calls succeeded, averaging 0.32 s.
+  - It needs no API key.
+  - It is run by a different company (Mobile Gateway Limited, Hong Kong) on different hosting.
+  - Its response states the same instant three ways, and all three are checked against each other.
+- **Risks accepted for this assignment:**
+  - No SLA and no stated rate limits.
+  - Its developer page allows "personal and commercial projects", while its general Terms of Service say "non-commercial". This needs confirmation before real customers.
+  - It asks for a link back, which the web app footer provides.
+- **Rejected candidates:** timezonedb.com (API key; a 1 request/s free tier is too slow for a shift-change rush), api-ninjas (API key), timeapi.world (unreachable).
 
 ### Timestamp accuracy
 
 - **The recorded time is when the provider answered, not when the employee clicked.** The gap is one network round-trip, normally under 1.5 s. With retries it can reach the 8 s total timeout.
 - **The provider's own clock accuracy is out of our control.** A free provider gives no accuracy guarantee. If its clock steps backwards between a clock-in and a clock-out, the clock-out is refused with `time_source_inconsistent` rather than recorded as a negative duration.
+- **Mixed providers:** a clock-in stamped by timeapi.io and a clock-out stamped by time.now can differ by the two providers' clock difference, normally well under a second. The same `time_source_inconsistent` rule applies.
 - **Precision:** stored with sub-second precision (`datetimeoffset(7)`). Rounding is a payroll rule, not a recording rule, so the raw value is kept.
 
 ### Assumption: a small bounded delay is acceptable
@@ -123,9 +156,12 @@ Back-dating to the click time isn't an option, because it would require a client
 
 ### Availability vs. integrity
 
-Failing closed means **an outage of the time provider is an outage of punching**.
-- We observed this twice while building: timeapi.io returned `502 Bad Gateway` for about a minute at a time.
-- Each time, the API answered 503 within the timeout, the circuit opened, nothing was written, and punching resumed by itself when the provider recovered.
+Failing closed means **an outage of the time providers is an outage of punching**.
+- **What we observed while building:**
+  - Twice, timeapi.io returned `502 Bad Gateway` for about a minute at a time.
+  - On 2026-12-05 it was too slow for more than 10 minutes.
+- **What happened each time:** the API answered 503 within the timeout, the circuit opened, nothing was written, and punching resumed by itself when the provider recovered.
+- **Since 2026-12-05:** a second independent provider covers an outage of the first. Punching stops only if **both** fail at the same time.
 
 This trade-off was chosen deliberately. The alternatives either break the constraint or fabricate time:
 
@@ -136,18 +172,18 @@ This trade-off was chosen deliberately. The alternatives either break the constr
 | Cached or last-known provider time | Fabricates a time |
 | "Anchor + stopwatch": one provider sync, then elapsed monotonic time | Survives outages, but every punch is then really a server-clock reading. It breaks the intent of the constraint. |
 | Queue the punch and stamp it later | Records the wrong time: the time of processing, not of the punch |
-| Second provider now | Deferred to keep the MVP small. Two providers that disagree add their own edge cases. Recommended next step (below). |
+| Second provider | **Adopted on 2026-12-05** after the long timeapi.io slowdown, as a sequential failover (D15). Parallel requests and cross-checking were rejected: twice the calls, and a "which answer wins" rule. |
 
 ### Business impact of a long outage
 
-- **Who is affected, and how:** employees can't clock in or out for the duration of the outage. Each failed attempt is clearly reported as *not recorded*, so nobody believes they punched when they didn't.
+- **Who is affected, and how:** when both providers are down, employees can't clock in or out for the duration of the outage. Each failed attempt is clearly reported as *not recorded*, so nobody believes they punched when they didn't.
 - **What happens to the missing punches:** there is no automatic recovery. The punch is lost, and a supervisor must reconstruct the hours outside the system.
   - For a short outage (minutes), employees simply retry.
   - For hours, this is a payroll-correctness and labour-law record-keeping risk. Switzerland requires working-time records (ArG/ArGV 1).
-- **Mitigations, in priority order** (future work):
-  1. A **secondary independent provider**, tried when the primary's circuit is open. The source of each punch is already stored (`ClockInSource` / `ClockOutSource`), so this is additive.
-  2. An **audited manual correction workflow**: an admin enters a missed punch with a reason. It is stored as a *correction* (who, when, why, original value), never as an API punch. Payroll can then tell the two apart.
-  3. A **paid provider with an SLA**, plus **alerting** on circuit-open and on the 503 rate.
+- **Mitigations:**
+  1. **Done (2026-12-05):** a **secondary independent provider** (time.now), asked when the primary gives no valid time. Each punch records which provider stamped it.
+  2. *Future:* an **audited manual correction workflow**: an admin enters a missed punch with a reason. It is stored as a *correction* (who, when, why, original value), never as an API punch. Payroll can then tell the two apart.
+  3. *Future:* a **paid provider with an SLA** as primary, plus **alerting** on circuit-open, failovers and the 503 rate.
 
 ## 3. Key decisions and alternatives
 
@@ -166,6 +202,7 @@ This trade-off was chosen deliberately. The alternatives either break the constr
 | D12 | **No explicit transactions on the punch path.** Each write is one statement; concurrency is settled by a filtered unique index, a CHECK and `rowversion`. | `SERIALIZABLE` or `UPDLOCK` around read + HTTP + write | That would hold locks for up to 8 s of network time, risking deadlocks and pool exhaustion. Here a race costs at most one wasted time-API call. |
 | D13 | `RequestAborted` for the time call, `CancellationToken.None` for the write | One token throughout | Don't wait for a time nobody will see. Never abandon a write once a valid time is held. |
 | D14 | Business outcomes are **result types** mapped to HTTP in endpoints; time-source failures are **exceptions** mapped by one `IExceptionHandler` | Exceptions everywhere; results everywhere | Business outcomes are part of the contract. Infrastructure failures cross layers and are always handled the same way. |
+| D15 | **Second external time provider as a sequential failover:** timeapi.io first, time.now only if it gives no valid time. The 8 s budget is split 4.5 s / 3.5 s. | Single provider; parallel or cross-checked providers; longer timeouts | Keeps punching available through a single-provider outage without ever choosing between times. Each punch records its provider. |
 
 Smaller decisions made during implementation:
 - **No SQL connection retry-on-failure.** A transparent retry of an INSERT that actually committed would turn a successful clock-in into "409 already clocked in". Transient DB errors surface as 500, and the employee retries manually.
@@ -187,7 +224,9 @@ Smaller decisions made during implementation:
 | Double click, two tabs, two devices clocking in at once | Exactly one shift; the others get `409 already_clocked_in` with the open shift | Filtered unique index `UX_Shifts_OpenPerEmployee`; integration test with 10 parallel clock-ins |
 | Two clock-outs at once | One closes the shift; the other gets `409 not_clocked_in` with the last shift | `rowversion` concurrency token |
 | Clock-in response lost on the network | The employee sees the reloaded status (clocked in). A manual retry gets a 409 showing the existing shift. | D6; the SPA never auto-retries |
-| Time API down, slow or returning garbage | `503`, nothing written, the employee is told it was NOT recorded | Section 2; integration tests assert zero rows |
+| Primary time API down, slow or returning garbage | The secondary (time.now) stamps the punch; the punch records `time.now` as its source | `FailoverZurichTimeSource`; unit tests, and a manual run with an unreachable primary |
+| Both time APIs down, slow or returning garbage | `503`, nothing written, the employee is told it was NOT recorded | Section 2; integration tests assert zero rows |
+| Clock-in from timeapi.io, clock-out from time.now | Allowed; each punch keeps its own source. The duration can be off by the providers' clock difference (normally well under 1 s). | D15 |
 | Provider time earlier than the clock-in (clock step or skew) | `503 time_source_inconsistent`, the shift stays open, the event is logged | Domain check plus CHECK `ClockOutAt >= ClockInAt` |
 | Night shift on the DST fall-back night, 22:00–06:00 | 9 h | Durations are differences between instants; unit tests for 9 h and 7 h |
 | Repeated hour when clocks go back (02:00–02:59 twice) | Unambiguous: the provider's explicit offset distinguishes the two | Offset validation in `ZurichTimestamp` |
@@ -217,7 +256,6 @@ Each item below was left out on purpose. Each can be added without redesigning w
 
 - **Corrections and audit trail:** admins can't add, edit or delete punches. This is needed for outages and forgotten clock-outs (section 2).
 - **Payroll:** rounding, overtime, night or Sunday supplements, and exports. The data is stored so that payroll can be computed exactly later.
-- **A secondary time provider** (section 2).
 - **Idempotency keys** (D6). They are needed before any client retries automatically.
 - **Account self-service:** password reset, email confirmation, invitations and SSO. Admins set an initial password; there is no email infrastructure.
 - **Tenant onboarding:** tenants come from the development seed (A1). There is no platform-admin UI.
@@ -228,7 +266,7 @@ Each item below was left out on purpose. Each can be added without redesigning w
 
 ## 7. Known limitations
 
-1. **The free time provider has no SLA.** timeapi.io failed several times during development. The behaviour is correct (503, nothing written), but punching availability is only as good as the provider.
+1. **Both free time providers have no SLA.** timeapi.io failed several times during development. The secondary (time.now) covers those outages, but punching stops if both fail at once. time.now's terms are contradictory about commercial use (section 2).
 2. **Punch time is the provider's answer time,** up to about 8 s after the click (A8). The provider's clock accuracy is not guaranteed.
 3. **A lost punch during an outage can't be entered later,** because there is no correction workflow yet.
 4. **Email addresses are unique across tenants.** Creating an employee with an address used elsewhere returns `email_taken`, which reveals that the address exists.
@@ -245,7 +283,7 @@ Each item below was left out on purpose. Each can be added without redesigning w
 
 - **Tenant isolation in four layers,** tested on every endpoint.
 - **Invariants enforced by the database:** filtered unique index, CHECK, composite FKs, `rowversion`, no cascades and no deletes.
-- **Fail-closed time client:** bounded latency, configurable values validated at startup, and logs without personal data.
+- **Fail-closed time source with two independent providers:** sequential failover, bounded latency (8 s), configurable values validated at startup, and logs without personal data.
 - **Security:**
   - cookie auth with lockout, rate limits and a CSRF header check
   - security-stamp revocation
@@ -260,7 +298,7 @@ Each item below was left out on purpose. Each can be added without redesigning w
 
 | Area | What | Why |
 |---|---|---|
-| Time source | Paid provider with an SLA, plus a secondary provider; alert on circuit-open and on the 503 rate | Availability of punching (section 2) |
+| Time source | Paid provider with an SLA as primary (keeping a secondary); confirm the secondary's terms; alert on circuit-open, failovers and the 503 rate | Availability of punching (section 2) |
 | Corrections | Audited manual correction workflow (who, when, why, original value) | Outages and forgotten clock-outs need a lawful recovery path |
 | Hosting | Managed SQL Server with point-in-time restore and tested backups; Swiss data residency (e.g. Azure Switzerland North); secrets in a vault; TLS everywhere | Payroll data, revFADP/nDSG |
 | Delivery | CI running build, tests (with a SQL Server service) and `npm` checks; migrations applied as a separate, reviewed deployment step (not on app start); READ_COMMITTED_SNAPSHOT set by the database setup | Safe, repeatable releases |
@@ -292,7 +330,7 @@ How the work was run:
   6. web app
   7. documentation
 - **The developer's decisions are recorded where they were made:**
-  - the time-API failure policy (specified by the developer, section 2)
+  - the time-API failure policy (specified by the developer, section 2), and the later addition of a second provider after a real outage (D15)
   - deferring idempotency keys (D6)
   - Docker Desktop for SQL Server
   - English documentation

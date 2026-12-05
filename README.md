@@ -3,8 +3,9 @@
 Multi-tenant SaaS time clock: employees of customer companies clock in and out, and admins manage their company's
 employees and shifts. Built with ASP.NET Core (.NET 10), EF Core, SQL Server and React.
 
-**Every punch time comes only from an external Europe/Zurich time API.** If no valid time can be obtained, the
-punch is refused with `503` and nothing is recorded. The browser and server clocks are never used.
+**Every punch time comes only from an external Europe/Zurich time API:** timeapi.io, or time.now when timeapi.io
+gives no valid time. If neither does, the punch is refused with `503` and nothing is recorded. The browser and server
+clocks are never used.
 
 - [DECISIONS.md](DECISIONS.md): decisions and alternatives, the time-API failure policy, edge cases, limitations and production readiness
 - [docs/plans](docs/plans): the requirements analysis and the system design
@@ -21,7 +22,7 @@ dotnet run --project src/AttendanceManagement.Api # migrates + seeds the dev dat
 ```
 
 Open <http://localhost:5032> and sign in as `anna.muster@alpenblick.test` (employee) or `admin@alpenblick.test`
-(admin), password `Demo-Password-2026`. Punching needs internet access to reach timeapi.io.
+(admin), password `Demo-Password-2026`. Punching needs internet access to reach timeapi.io or time.now.
 
 ## Prerequisites
 

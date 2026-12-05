@@ -54,32 +54,41 @@ web/                                      React SPA (Vite + TS, React Router, no
 Each rule below was decided with the developer. Changing one needs their explicit approval and an update to `docs/plans` and DECISIONS.md.
 
 ### Punch time: external time API only
-- Every Clock In and Clock Out time comes **only** from the external time API for `Europe/Zurich` (`IZurichTimeSource`).
+- Every Clock In and Clock Out time comes **only** from an approved external time API for `Europe/Zurich` (`IZurichTimeSource`):
+  - **Primary:** timeapi.io, always asked first.
+  - **Secondary:** time.now, asked **only** when the primary gave no valid time (unavailable or invalid response). Approved 2026-12-05, see [docs/plans/2026-12-05-secondary-time-provider.md](docs/plans/2026-12-05-secondary-time-provider.md).
+  - **No "time shopping":** never ask both to pick one, never replace a valid primary time, and never fail over on `time_source_inconsistent` or on caller cancellation.
+  - The provider that answered is stored with the punch (`ClockInSource` / `ClockOutSource`).
 - **Never** use `DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.Now`, `DateTimeOffset.UtcNow`, `DateTime.Today`, `TimeProvider.System`, or the browser's clock for a punch.
   - In Domain, Application and Infrastructure these are banned by the analyzer.
   - The only allowed "now" is `TimeProvider`, injected in the Api layer, for **display-only** values such as `isOverdue` (D11). Those values are never persisted.
-- **No fallback** of any kind:
+- **No fallback** to anything but the secondary provider:
   - no server clock
   - no browser time
   - no cached or last-known timestamp
   - no "anchor + stopwatch"
   - no queue or "stamp later"
-- **Time-client resilience:** a typed `HttpClient` with `Microsoft.Extensions.Http.Resilience`, every value configurable under `TimeProvider:Resilience` and validated with `ValidateOnStart`.
+- **Time-client resilience:**
+  - Each provider is a named `HttpClient` with its own `Microsoft.Extensions.Http.Resilience` pipeline, so each has its own circuit breaker.
+  - Every value is configurable under `TimeProvider` (`TotalTimeout`, `Primary:*`, `Secondary:*`) and validated with `ValidateOnStart`.
+  - `Secondary:Enabled = false` restores the single-provider policy; then give the primary its budget back (2 retries, 8 s).
 
-  | Setting | Value |
-  |---|---|
-  | Attempt timeout | 2 s |
-  | Extra retries | up to 2, transient failures only (`HttpRequestException`, 5xx, 408, 429, attempt timeout) |
-  | Backoff | exponential + jitter |
-  | Total timeout | 8 s |
-  | Circuit breaker | on |
+  | Setting | Primary (timeapi.io) | Secondary (time.now) |
+  |---|---|---|
+  | Attempt timeout | 2 s | 1.5 s |
+  | Extra retries (transient only: `HttpRequestException`, 5xx, 408, 429, attempt timeout) | 1 | 1 |
+  | Backoff | exponential + jitter | exponential + jitter |
+  | Provider budget | 4.5 s | 3.5 s |
+  | Circuit breaker | on | on |
+  | **Overall total, both providers** | **8 s**, enforced, and the budgets must add up to at most this | |
 
 - **Failure handling:**
   - If no valid timestamp is obtained, return **HTTP 503** ProblemDetails (`time_source_unavailable`, `time_source_invalid` or `time_source_inconsistent`) with a clear "NOT recorded, try again" message.
   - **Create or modify nothing** in the database.
 - **Response validation:** the zone must be `Europe/Zurich`, the instant unambiguous, and the offset +01:00 or +02:00. Never clamp or adjust a timestamp.
 - **Logging:**
-  - Log failed attempts with the provider, attempt number, status or exception type, elapsed time and circuit state.
+  - Log failed attempts with the provider, attempt number, status or exception type, elapsed time and circuit state (events 1001–1006).
+  - Log each failover (1007) and the final "NOT recorded" failure (1008).
   - **Never** log employee names, emails, cookies or tokens. Opaque ids and the trace id are fine.
 
 ### Transactions and concurrency

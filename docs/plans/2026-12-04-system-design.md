@@ -459,7 +459,7 @@ Shared request pipeline:
   - **Never** employee ids, names or emails here; the time client doesn't know who is punching.
   - Default HttpClient header logging is reduced to path and status (`RedactLoggedHeaders` for all headers).
 - **Retry-After:** when the circuit is open, the 503 carries `Retry-After` equal to the remaining break duration, rounded up. Otherwise it is a short default of 5 s.
-- **Provider choice:** **timeapi.io**, decided by a trial on 2026-12-04.
+- **Provider choice:** **timeapi.io**, decided by a trial on 2026-12-04. Since 2026-12-05 it is the *primary*, with **time.now** as secondary (section 15).
   - **Endpoint:** `GET https://timeapi.io/api/timezone/zone?timeZone=Europe%2FZurich`. It returns `currentLocalTime` plus an explicit `currentUtcOffset`, so the instant is unambiguous even in the repeated hour when clocks fall back. `isDayLightSavingActive` is cross-checked against the offset.
   - **worldtimeapi.org was rejected:** it reset every connection during the trial.
   - **timeapi.io's reliability:** it answered in about 0.3–1.2 s, but returned a 502 roughly once in five calls, and a live check also saw a 2 s attempt timeout followed by a successful retry. This confirms the retry policy is needed. It is also a known limitation of a free provider with no service-level agreement.
@@ -598,4 +598,33 @@ Decisions taken while implementing, where the code refines this design:
 - **Browser clock:** it is used only for `zurichToday()`, which chooses the default week shown in date filters. It is formatted in Europe/Zurich and never sent as a time. Range bounds are plain dates the server validates.
 - **Display:** times are formatted in Europe/Zurich (`Intl.DateTimeFormat`, `de-CH`) whatever the browser's zone. Durations come from the server (`durationSeconds`).
 - **Session expiry:** a 401 on any call except login or `/api/me` signs the SPA out locally and shows the login page.
+
+## 15. Secondary time provider (2026-12-05, D15)
+
+The plan is [2026-12-05-secondary-time-provider.md](2026-12-05-secondary-time-provider.md), approved with the recommended answers.
+
+**D15: sequential failover to a second, independent provider; no time shopping, no cross-check.**
+- **Trigger:** on 2026-12-05 timeapi.io was too slow (4–10 s) for more than 10 minutes, and every punch was refused.
+- **How it works:**
+  - `FailoverZurichTimeSource` asks the primary (timeapi.io) first.
+  - It asks the secondary (time.now) only when the primary produced **no valid time**: unavailable or invalid response.
+  - It never fails over on `time_source_inconsistent`, which is decided after a valid time was obtained, or on caller cancellation.
+- **Separate pipelines:** each provider is a named HttpClient with its own resilience pipeline and circuit breaker. While the primary's circuit is open, punches go straight to the secondary.
+- **Time budget:** the approved 8 s is split, primary 4.5 s (2 s attempts, 1 retry) and secondary 3.5 s (1.5 s attempts, 1 retry). Startup validation requires the budgets to add up to at most `TimeProvider:TotalTimeout`, and an outer deadline enforces it at runtime.
+- **When both fail:** the result is `time_source_invalid` only if both answered with invalid data, otherwise `time_source_unavailable`. `Retry-After` is the shorter break if both circuits are open; otherwise the default.
+- **time.now validation:** zone `Europe/Zurich`; `datetime` with an explicit offset; `utc_offset`, `dst`, `utc_datetime` and `unixtime` must agree with it (within 1 s); then the tz-rule check in `ZurichTimestamp`.
+- **Alternatives rejected:**
+
+  | Alternative | Why rejected |
+  |---|---|
+  | Parallel ("hedged") requests | Twice the provider calls, and a "which answer wins" rule |
+  | Cross-checking both providers on every punch | Twice the calls and latency, plus a tolerance rule to define |
+  | Raising the timeout instead | Longer waits that don't help when the provider is down |
+
+- **Trade-offs:**
+  - The primary loses one retry.
+  - Clock-in and clock-out can come from different providers, so a duration can be off by the providers' clock difference (normally well under 1 s).
+  - time.now has no SLA, and its terms are contradictory about commercial use.
+  - `Secondary:Enabled = false` restores the single-provider policy.
+- **Attribution:** the web app footer links both providers.
 
