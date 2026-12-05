@@ -54,6 +54,21 @@ public class EmployeeAdminServiceTests
     }
 
     [Fact]
+    public async Task A_clock_in_that_lands_during_deactivation_undoes_it_so_the_shift_can_be_closed()
+    {
+        var raced = Shift.Open(TenantId, _employee.Id, Zurich.Timestamp(2026, 12, 4, 8, 0, 1));
+        _shifts.OpenSequence.Enqueue(null);  // first check: nothing open yet
+        _shifts.OpenSequence.Enqueue(raced); // after saving: the concurrent clock-in's shift is there
+
+        var result = await _service.DeactivateAsync(_employee.Id, Guid.NewGuid(), default);
+
+        Assert.Equal(ChangeEmployeeStateResult.HasOpenShift, result);
+        Assert.True(_employee.IsActive);
+        Assert.Equal(2, _employees.Saves);
+        Assert.Empty(_accounts.InvalidatedUsers);
+    }
+
+    [Fact]
     public async Task Unknown_employee_is_not_found()
     {
         Assert.Equal(ChangeEmployeeStateResult.NotFound, await _service.DeactivateAsync(Guid.NewGuid(), Guid.NewGuid(), default));

@@ -114,6 +114,29 @@ public class AdminApiTests(ApiTestHost host)
     }
 
     [Fact]
+    public async Task Deactivation_during_a_clock_ins_time_call_wins_and_leaves_no_open_shift()
+    {
+        var (employee, id, _) = await host.NewEmployeeAsync();
+        using var admin = await host.LoginAsync(ApiTestHost.AlpenblickAdmin);
+        HttpStatusCode? deactivation = null;
+        host.Time.During = async () =>
+        {
+            using var response = await admin.PostAsync($"/api/admin/employees/{id}/deactivate", null);
+            deactivation = response.StatusCode;
+        };
+
+        using var clockIn = await employee.PostAsync("/api/attendance/clock-in", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, deactivation);
+        await clockIn.AssertProblemAsync(HttpStatusCode.Forbidden, "employee_inactive");
+        using var details = await admin.GetAsync($"/api/admin/employees/{id}");
+        var body = await details.JsonAsync();
+        Assert.False(body.GetProperty("isActive").GetBoolean());
+        Assert.False(body.GetProperty("isClockedIn").GetBoolean());
+        employee.Dispose();
+    }
+
+    [Fact]
     public async Task Admins_cannot_deactivate_themselves()
     {
         using var admin = await host.LoginAsync(ApiTestHost.AlpenblickAdmin);

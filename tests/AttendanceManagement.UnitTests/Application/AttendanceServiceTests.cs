@@ -63,6 +63,17 @@ public class AttendanceServiceTests
     }
 
     [Fact]
+    public async Task Clock_in_of_an_employee_deactivated_during_the_time_call_is_refused_and_nothing_is_written()
+    {
+        _time.Next.Enqueue(Zurich.Timestamp(2026, 12, 4, 8, 1, 1));
+        _time.During = _employee.Deactivate; // an admin deactivates while the provider answers
+
+        Assert.IsType<ClockInResult.EmployeeInactive>(await _service.ClockInAsync(_employee.Id, default));
+        Assert.Empty(_shifts.Added);
+        Assert.Empty(_shifts.WriteTokens);
+    }
+
+    [Fact]
     public async Task Clock_in_of_an_unknown_employee_is_refused()
     {
         Assert.IsType<ClockInResult.EmployeeInactive>(await _service.ClockInAsync(Guid.NewGuid(), default));

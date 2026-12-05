@@ -60,6 +60,12 @@ public sealed class EmployeeAdminService(
     /// Deactivates an employee: not oneself, and not while a shift is open (analysis A10; a forgotten clock-out
     /// must be resolved first). Existing sessions are invalidated so the change takes effect within minutes.
     /// </summary>
+    /// <remarks>
+    /// A clock-in that was waiting for the time provider can insert its shift after the first open-shift check.
+    /// So the check is repeated after saving: if a shift is open now, the deactivation is undone and reported as
+    /// <see cref="ChangeEmployeeStateResult.HasOpenShift"/>, and the employee can still clock out. The clock-in
+    /// side re-checks <c>IsActive</c> before its insert, which leaves only a window of milliseconds.
+    /// </remarks>
     public async Task<ChangeEmployeeStateResult> DeactivateAsync(Guid employeeId, Guid actingUserId, CancellationToken cancellationToken)
     {
         var employee = await employees.FindAsync(employeeId, cancellationToken);
@@ -82,6 +88,14 @@ public sealed class EmployeeAdminService(
         {
             employee.Deactivate();
             await employees.SaveAsync(employee, cancellationToken);
+
+            if (await shifts.FindOpenAsync(employeeId, CancellationToken.None) is not null)
+            {
+                employee.Activate();
+                await employees.SaveAsync(employee, CancellationToken.None);
+                return ChangeEmployeeStateResult.HasOpenShift;
+            }
+
             await accounts.InvalidateSessionsAsync(employee.UserId, cancellationToken);
         }
 

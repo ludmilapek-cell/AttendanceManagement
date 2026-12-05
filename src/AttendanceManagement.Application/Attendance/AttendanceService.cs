@@ -36,6 +36,13 @@ public sealed class AttendanceService(IEmployeeRepository employees, IShiftRepos
             return new ClockInResult.TimeInconsistent(previous.Id);
         }
 
+        // An admin may have deactivated the employee during the time call. Deactivation refuses while a shift is
+        // open, so the insert must not land after it: re-check right before writing (see also DeactivateAsync).
+        if (!await employees.IsActiveAsync(employeeId, CancellationToken.None))
+        {
+            return new ClockInResult.EmployeeInactive();
+        }
+
         var shift = Shift.Open(employee.TenantId, employee.Id, now);
         return await shifts.AddOpenShiftAsync(shift, CancellationToken.None) switch
         {

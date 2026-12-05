@@ -11,6 +11,9 @@ internal sealed class EmployeeRepository(AttendanceDbContext db) : IEmployeeRepo
     public Task<Employee?> FindAsync(Guid employeeId, CancellationToken cancellationToken) =>
         db.Employees.SingleOrDefaultAsync(e => e.Id == employeeId, cancellationToken);
 
+    public Task<bool> IsActiveAsync(Guid employeeId, CancellationToken cancellationToken) =>
+        db.Employees.AsNoTracking().Where(e => e.Id == employeeId).Select(e => e.IsActive).SingleOrDefaultAsync(cancellationToken);
+
     public async Task<SaveEmployeeResult> SaveAsync(Employee employee, CancellationToken cancellationToken)
     {
         try

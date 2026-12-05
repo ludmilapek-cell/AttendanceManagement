@@ -15,9 +15,13 @@ internal sealed class FakeTimeSource : IZurichTimeSource
 
     public int Calls { get; private set; }
 
+    /// <summary>Runs while the "time call" is in flight, to simulate a concurrent change.</summary>
+    public Action? During { get; set; }
+
     public Task<ZurichTimestamp> GetCurrentAsync(CancellationToken cancellationToken)
     {
         Calls++;
+        During?.Invoke();
         return Failure is not null ? Task.FromException<ZurichTimestamp>(Failure) : Task.FromResult(Next.Dequeue());
     }
 }
@@ -33,6 +37,9 @@ internal sealed class FakeEmployeeRepository : IEmployeeRepository
     public Task<Employee?> FindAsync(Guid employeeId, CancellationToken cancellationToken) =>
         Task.FromResult(Employees.Values.SingleOrDefault(e => e.Id == employeeId));
 
+    public Task<bool> IsActiveAsync(Guid employeeId, CancellationToken cancellationToken) =>
+        Task.FromResult(Employees.TryGetValue(employeeId, out var e) && e.IsActive);
+
     public Task<SaveEmployeeResult> SaveAsync(Employee employee, CancellationToken cancellationToken)
     {
         Saves++;
@@ -43,6 +50,9 @@ internal sealed class FakeEmployeeRepository : IEmployeeRepository
 internal sealed class FakeShiftRepository : IShiftRepository
 {
     public Shift? Open { get; set; }
+
+    /// <summary>Open shifts returned by successive <see cref="FindOpenAsync"/> calls; <see cref="Open"/> once empty.</summary>
+    public Queue<Shift?> OpenSequence { get; } = new();
 
     public Shift? Latest { get; set; }
 
@@ -59,7 +69,8 @@ internal sealed class FakeShiftRepository : IShiftRepository
 
     public List<CancellationToken> WriteTokens { get; } = new();
 
-    public Task<Shift?> FindOpenAsync(Guid employeeId, CancellationToken cancellationToken) => Task.FromResult(Open);
+    public Task<Shift?> FindOpenAsync(Guid employeeId, CancellationToken cancellationToken) =>
+        Task.FromResult(OpenSequence.Count > 0 ? OpenSequence.Dequeue() : Open);
 
     public Task<Shift?> FindAsync(Guid shiftId, CancellationToken cancellationToken) =>
         Task.FromResult(Added.Concat(new[] { Open, Latest }.OfType<Shift>()).FirstOrDefault(s => s.Id == shiftId));
