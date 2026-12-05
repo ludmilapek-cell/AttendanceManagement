@@ -27,10 +27,18 @@ internal static partial class TimeSourceLog
     public static partial void CircuitClosed(ILogger logger, string provider);
 
     [LoggerMessage(EventId = 1005, Level = LogLevel.Error,
-        Message = "Time provider {Provider} unavailable after {ElapsedMs} ms: {Reason}. The punch was NOT recorded")]
+        Message = "Time provider {Provider} unavailable after {ElapsedMs} ms: {Reason}")]
     public static partial void Unavailable(ILogger logger, string provider, long elapsedMs, string reason);
 
     [LoggerMessage(EventId = 1006, Level = LogLevel.Error,
-        Message = "Time provider {Provider} returned an invalid response after {ElapsedMs} ms: {Reason}. The punch was NOT recorded")]
+        Message = "Time provider {Provider} returned an invalid response after {ElapsedMs} ms: {Reason}")]
     public static partial void InvalidResponse(ILogger logger, string provider, long elapsedMs, string reason);
+
+    [LoggerMessage(EventId = 1007, Level = LogLevel.Warning,
+        Message = "Time provider {Provider} gave no valid time after {ElapsedMs} ms ({Kind}); asking secondary provider {Secondary}")]
+    public static partial void FailingOver(ILogger logger, string provider, long elapsedMs, string kind, string secondary);
+
+    [LoggerMessage(EventId = 1008, Level = LogLevel.Error,
+        Message = "No valid time from {Providers} after {ElapsedMs} ms. The punch was NOT recorded")]
+    public static partial void NoValidTime(ILogger logger, string providers, long elapsedMs);
 }

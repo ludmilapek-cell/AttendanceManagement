@@ -12,14 +12,20 @@ namespace AttendanceManagement.Infrastructure.Time;
 
 public static class TimeSourceServiceCollectionExtensions
 {
-    public const string ResiliencePipelineName = "zurich-time";
+    /// <summary>Named HttpClient and resilience pipeline of the primary provider (timeapi.io).</summary>
+    public const string PrimaryClientName = "zurich-time-primary";
+
+    /// <summary>Named HttpClient and resilience pipeline of the secondary provider (time.now).</summary>
+    public const string SecondaryClientName = "zurich-time-secondary";
 
     /// <summary>
-    /// Registers <see cref="IZurichTimeSource"/> as a typed HttpClient with the approved resilience pipeline,
-    /// from outer to inner: total timeout → retry (exponential backoff with jitter, transient failures only)
-    /// → circuit breaker → per-attempt timeout. All values come from configuration and are validated at startup.
+    /// Registers <see cref="IZurichTimeSource"/>: the primary provider, then the secondary only when the primary gave
+    /// no valid time (<see cref="FailoverZurichTimeSource"/>). Each provider is a named HttpClient with its own copy of
+    /// the approved resilience pipeline, from outer to inner: provider budget → retry (exponential backoff with
+    /// jitter, transient failures only) → circuit breaker → per-attempt timeout. All values come from configuration
+    /// and are validated at startup.
     /// </summary>
-    public static IHttpClientBuilder AddExternalZurichTimeSource(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddExternalZurichTimeSource(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOptions<ExternalTimeProviderOptions>()
             .Bind(configuration.GetSection(ExternalTimeProviderOptions.SectionName))
@@ -27,10 +33,31 @@ public static class TimeSourceServiceCollectionExtensions
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IValidateOptions<ExternalTimeProviderOptions>, ExternalTimeProviderOptionsValidator>());
 
-        var builder = services.AddHttpClient<IZurichTimeSource, TimeApiIoClient>((sp, client) =>
+        AddProviderClient(services, PrimaryClientName, o => o.Primary);
+        AddProviderClient(services, SecondaryClientName, o => o.Secondary);
+
+        services.AddTransient(sp => new TimeApiIoClient(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(PrimaryClientName),
+            Settings(sp).Primary,
+            sp.GetRequiredService<ILoggerFactory>()));
+        services.AddTransient(sp => new TimeNowClient(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(SecondaryClientName),
+            Settings(sp).Secondary,
+            sp.GetRequiredService<ILoggerFactory>()));
+        services.AddTransient<IZurichTimeSource, FailoverZurichTimeSource>();
+
+        return services;
+    }
+
+    private static ExternalTimeProviderOptions Settings(IServiceProvider sp) =>
+        sp.GetRequiredService<IOptions<ExternalTimeProviderOptions>>().Value;
+
+    private static void AddProviderClient(
+        IServiceCollection services, string name, Func<ExternalTimeProviderOptions, ExternalTimeEndpointOptions> select)
+    {
+        var builder = services.AddHttpClient(name, (sp, client) =>
         {
-            var options = sp.GetRequiredService<IOptions<ExternalTimeProviderOptions>>().Value;
-            client.BaseAddress = options.BaseUrl;
+            client.BaseAddress = select(Settings(sp)).BaseUrl;
             client.Timeout = Timeout.InfiniteTimeSpan; // the resilience pipeline owns all timeouts
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         });
@@ -38,14 +65,15 @@ public static class TimeSourceServiceCollectionExtensions
         // Never write request/response header values to the logs.
         builder.RedactLoggedHeaders(_ => true);
 
-        builder.AddResilienceHandler(ResiliencePipelineName, static (pipeline, context) =>
+        // A separate pipeline name per provider gives each provider its own circuit breaker.
+        builder.AddResilienceHandler(name, (pipeline, context) =>
         {
-            var options = context.ServiceProvider.GetRequiredService<IOptions<ExternalTimeProviderOptions>>().Value;
+            var endpoint = select(Settings(context.ServiceProvider));
             var logger = context.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger(TimeSourceLog.CategoryName);
-            var provider = options.ProviderName;
-            var r = options.Resilience;
+            var provider = endpoint.ProviderName;
+            var r = endpoint.Resilience;
 
-            pipeline.AddTimeout(new HttpTimeoutStrategyOptions { Timeout = r.TotalTimeout, Name = "total-timeout" });
+            pipeline.AddTimeout(new HttpTimeoutStrategyOptions { Timeout = r.TotalTimeout, Name = "provider-budget" });
 
             if (r.MaxRetryAttempts > 0)
             {
@@ -92,8 +120,6 @@ public static class TimeSourceServiceCollectionExtensions
 
             pipeline.AddTimeout(new HttpTimeoutStrategyOptions { Timeout = r.AttemptTimeout, Name = "attempt-timeout" });
         });
-
-        return builder;
     }
 
     private static string Describe(Outcome<HttpResponseMessage> outcome) =>

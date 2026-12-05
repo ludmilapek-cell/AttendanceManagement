@@ -1,36 +1,74 @@
 namespace AttendanceManagement.Infrastructure.Time;
 
 /// <summary>
-/// Settings for the external Europe/Zurich time API, bound from the "TimeProvider" configuration section
-/// and validated at startup (<see cref="ExternalTimeProviderOptionsValidator"/>).
+/// Settings for the external Europe/Zurich time providers, bound from the "TimeProvider" configuration section and
+/// validated at startup (<see cref="ExternalTimeProviderOptionsValidator"/>). The primary (timeapi.io) is always
+/// asked first; the secondary (time.now) only when the primary gave no valid time. Plan: 2026-12-05.
 /// </summary>
 public sealed class ExternalTimeProviderOptions
 {
     public const string SectionName = "TimeProvider";
 
+    /// <summary>Approved upper bound for a whole lookup, across both providers. Each provider's budget must fit in it.</summary>
+    public TimeSpan TotalTimeout { get; set; } = TimeSpan.FromSeconds(8);
+
+    public ExternalTimeEndpointOptions Primary { get; set; } = new()
+    {
+        BaseUrl = new Uri("https://timeapi.io/"),
+        ProviderName = "timeapi.io",
+        Resilience = new ExternalTimeResilienceOptions
+        {
+            AttemptTimeout = TimeSpan.FromSeconds(2),
+            MaxRetryAttempts = 1,
+            TotalTimeout = TimeSpan.FromSeconds(4.5),
+        },
+    };
+
+    public SecondaryTimeEndpointOptions Secondary { get; set; } = new()
+    {
+        BaseUrl = new Uri("https://time.now/"),
+        ProviderName = "time.now",
+        Resilience = new ExternalTimeResilienceOptions
+        {
+            AttemptTimeout = TimeSpan.FromSeconds(1.5),
+            MaxRetryAttempts = 1,
+            TotalTimeout = TimeSpan.FromSeconds(3.5),
+        },
+    };
+}
+
+/// <summary>One external provider: where it is, the name stored with each punch it stamps, and its resilience policy.</summary>
+public class ExternalTimeEndpointOptions
+{
     /// <summary>HTTPS base address of the provider, for example https://timeapi.io/.</summary>
     public Uri? BaseUrl { get; set; }
 
-    /// <summary>Stored with every punch as its time source (ClockInSource / ClockOutSource).</summary>
-    public string ProviderName { get; set; } = "timeapi.io";
+    /// <summary>Stored with every punch this provider stamps (ClockInSource / ClockOutSource).</summary>
+    public string ProviderName { get; set; } = string.Empty;
 
     public ExternalTimeResilienceOptions Resilience { get; set; } = new();
 }
 
-/// <summary>Approved resilience policy (CLAUDE.md): 2 s per attempt, up to 2 retries, 8 s in total, circuit breaker.</summary>
+public sealed class SecondaryTimeEndpointOptions : ExternalTimeEndpointOptions
+{
+    /// <summary>When false, only the primary is used (the original single-provider policy).</summary>
+    public bool Enabled { get; set; } = true;
+}
+
+/// <summary>Per-provider resilience policy: per-attempt timeout, retries with exponential backoff and jitter, budget, circuit breaker.</summary>
 public sealed class ExternalTimeResilienceOptions
 {
     /// <summary>Timeout of a single HTTP attempt.</summary>
     public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>Additional attempts after the first one, for transient failures only. 0 disables retries.</summary>
-    public int MaxRetryAttempts { get; set; } = 2;
+    public int MaxRetryAttempts { get; set; } = 1;
 
     /// <summary>Base delay of the exponential backoff (jitter is always applied).</summary>
     public TimeSpan BaseDelay { get; set; } = TimeSpan.FromMilliseconds(200);
 
-    /// <summary>Upper bound for the whole call, across all attempts and delays.</summary>
-    public TimeSpan TotalTimeout { get; set; } = TimeSpan.FromSeconds(8);
+    /// <summary>This provider's budget: upper bound for its attempts and delays together.</summary>
+    public TimeSpan TotalTimeout { get; set; } = TimeSpan.FromSeconds(4);
 
     public ExternalTimeCircuitBreakerOptions CircuitBreaker { get; set; } = new();
 }

@@ -1,87 +1,39 @@
-using System.Diagnostics;
 using System.Globalization;
-using System.Net.Http.Json;
 using System.Text.Json;
-using AttendanceManagement.Application.Time;
 using AttendanceManagement.Domain.Time;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
-using Polly.CircuitBreaker;
-using Polly.Timeout;
 
 namespace AttendanceManagement.Infrastructure.Time;
 
 /// <summary>
-/// <see cref="IZurichTimeSource"/> backed by timeapi.io (<c>GET /api/timezone/zone?timeZone=Europe/Zurich</c>).
-/// That endpoint returns the local time together with its UTC offset, so the instant is unambiguous even in the
-/// repeated hour when clocks go back. Retries, timeouts and the circuit breaker are applied by the HttpClient's
-/// resilience handler (<see cref="TimeSourceServiceCollectionExtensions"/>). There is no fallback of any kind.
+/// Primary provider: timeapi.io (<c>GET /api/timezone/zone?timeZone=Europe/Zurich</c>). That endpoint returns the
+/// local time together with its UTC offset, so the instant is unambiguous even in the repeated hour when clocks go back.
 /// </summary>
-internal sealed class TimeApiIoClient(
-    HttpClient httpClient,
-    IOptions<ExternalTimeProviderOptions> options,
-    ILoggerFactory loggerFactory) : IZurichTimeSource
+internal sealed class TimeApiIoClient(HttpClient httpClient, ExternalTimeEndpointOptions endpoint, ILoggerFactory loggerFactory)
+    : ExternalTimeClient(httpClient, endpoint, loggerFactory.CreateLogger(TimeSourceLog.CategoryName))
 {
-    internal const string RequestUri = "api/timezone/zone?timeZone=Europe%2FZurich";
+    internal const string Path = "api/timezone/zone?timeZone=Europe%2FZurich";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly string[] LocalTimeFormats = ["yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", "yyyy-MM-dd'T'HH:mm:ss"];
 
-    private readonly ExternalTimeProviderOptions _options = options.Value;
-    private readonly ILogger _logger = loggerFactory.CreateLogger(TimeSourceLog.CategoryName);
+    protected override string RequestUri => Path;
 
-    public async Task<ZurichTimestamp> GetCurrentAsync(CancellationToken cancellationToken)
+    protected override bool TryParse(string body, out ZurichTimestamp timestamp, out string reason)
     {
-        var provider = _options.ProviderName;
-        var stopwatch = Stopwatch.StartNew();
-
+        TimeApiIoZoneResponse? payload;
         try
         {
-            using var response = await httpClient.GetAsync(RequestUri, cancellationToken);
+            payload = JsonSerializer.Deserialize<TimeApiIoZoneResponse>(body, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            timestamp = null!;
+            reason = "malformed JSON";
+            return false;
+        }
 
-            if (!response.IsSuccessStatusCode)
-            {
-                throw Unavailable($"HTTP {(int)response.StatusCode}", stopwatch);
-            }
-
-            TimeApiIoZoneResponse? payload;
-            try
-            {
-                payload = await response.Content.ReadFromJsonAsync<TimeApiIoZoneResponse>(JsonOptions, cancellationToken);
-            }
-            catch (JsonException ex)
-            {
-                throw Invalid("malformed JSON", stopwatch, ex);
-            }
-
-            if (!TryParse(payload, provider, out var timestamp, out var reason))
-            {
-                throw Invalid(reason, stopwatch);
-            }
-
-            return timestamp;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // The caller (e.g. the HTTP request) was aborted: not a provider failure.
-            throw;
-        }
-        catch (BrokenCircuitException ex)
-        {
-            throw Unavailable("circuit open", stopwatch, ex, _options.Resilience.CircuitBreaker.BreakDuration);
-        }
-        catch (TimeoutRejectedException ex)
-        {
-            throw Unavailable("timed out", stopwatch, ex);
-        }
-        catch (HttpRequestException ex)
-        {
-            throw Unavailable($"transport error ({ex.HttpRequestError})", stopwatch, ex);
-        }
-        catch (OperationCanceledException ex)
-        {
-            throw Unavailable("request cancelled by the HTTP stack", stopwatch, ex);
-        }
+        return TryParse(payload, ProviderName, out timestamp, out reason);
     }
 
     /// <summary>Validates a provider payload and turns it into a <see cref="ZurichTimestamp"/>.</summary>
@@ -140,18 +92,6 @@ internal sealed class TimeApiIoClient(
 
         reason = string.Empty;
         return true;
-    }
-
-    private TimeSourceUnavailableException Unavailable(string reason, Stopwatch stopwatch, Exception? inner = null, TimeSpan? retryAfter = null)
-    {
-        TimeSourceLog.Unavailable(_logger, _options.ProviderName, stopwatch.ElapsedMilliseconds, reason);
-        return new TimeSourceUnavailableException($"The time provider is unavailable: {reason}.", retryAfter, inner);
-    }
-
-    private TimeSourceInvalidResponseException Invalid(string reason, Stopwatch stopwatch, Exception? inner = null)
-    {
-        TimeSourceLog.InvalidResponse(_logger, _options.ProviderName, stopwatch.ElapsedMilliseconds, reason);
-        return new TimeSourceInvalidResponseException($"The time provider returned an invalid response: {reason}.", inner);
     }
 }
 

@@ -10,9 +10,12 @@ internal sealed class FakeHttpHandler(Func<int, CancellationToken, Task<HttpResp
 
     public int Calls => Volatile.Read(ref _calls);
 
+    public Uri? LastRequestUri { get; private set; }
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var call = Interlocked.Increment(ref _calls);
+        LastRequestUri = request.RequestUri;
         return respond(call, cancellationToken);
     }
 

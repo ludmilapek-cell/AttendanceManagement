@@ -167,9 +167,9 @@ public class TimeApiIoClientTests
         var handler = new FakeHttpHandler((_, ct) => FakeHttpHandler.Hang(ct));
         using var harness = new TimeSourceHarness(handler, new Dictionary<string, string?>
         {
-            ["TimeProvider:Resilience:AttemptTimeout"] = "00:00:00.300",
-            ["TimeProvider:Resilience:MaxRetryAttempts"] = "5",
-            ["TimeProvider:Resilience:TotalTimeout"] = "00:00:00.700",
+            ["TimeProvider:Primary:Resilience:AttemptTimeout"] = "00:00:00.300",
+            ["TimeProvider:Primary:Resilience:MaxRetryAttempts"] = "5",
+            ["TimeProvider:Primary:Resilience:TotalTimeout"] = "00:00:00.700",
         });
         var stopwatch = Stopwatch.StartNew();
 
@@ -188,8 +188,8 @@ public class TimeApiIoClientTests
         var handler = new FakeHttpHandler((_, _) => FakeHttpHandler.Status(HttpStatusCode.InternalServerError));
         using var harness = new TimeSourceHarness(handler, new Dictionary<string, string?>
         {
-            ["TimeProvider:Resilience:CircuitBreaker:MinimumThroughput"] = "2",
-            ["TimeProvider:Resilience:CircuitBreaker:BreakDuration"] = "00:00:05",
+            ["TimeProvider:Primary:Resilience:CircuitBreaker:MinimumThroughput"] = "2",
+            ["TimeProvider:Primary:Resilience:CircuitBreaker:BreakDuration"] = "00:00:05",
         });
 
         await Assert.ThrowsAsync<TimeSourceUnavailableException>(() =>
@@ -234,7 +234,9 @@ public class TimeApiIoClientTests
         var attempts = entries.Where(e => e.EventId.Id == 1001).ToList();
         Assert.Equal(2, attempts.Count);
         Assert.All(attempts, e => Assert.Contains("HTTP 503", e.Message, StringComparison.Ordinal));
-        var final = Assert.Single(entries, e => e.EventId.Id == 1005);
+        var providerFailure = Assert.Single(entries, e => e.EventId.Id == 1005);
+        Assert.Contains("timeapi.io", providerFailure.Message, StringComparison.Ordinal);
+        var final = Assert.Single(entries, e => e.EventId.Id == 1008);
         Assert.Equal(LogLevel.Error, final.Level);
         Assert.Contains("NOT recorded", final.Message, StringComparison.Ordinal);
     }
