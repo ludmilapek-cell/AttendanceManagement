@@ -318,7 +318,7 @@ General conventions:
 `Shift` has this shape:
 
 ```json
-{ "id": "…", "clockInAt": "2026-12-04T08:01:12.34+01:00", "clockInSource": "worldtimeapi",
+{ "id": "…", "clockInAt": "2026-12-04T08:01:12.34+01:00", "clockInSource": "timeapi.io",
   "clockOutAt": null, "clockOutSource": null, "durationSeconds": null,
   "isOpen": true, "isOverdue": false, "needsReview": false }
 ```

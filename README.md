@@ -101,12 +101,16 @@ curl -b jar.txt 'http://localhost:5032/api/attendance/shifts?from=2026-12-01&to=
 | `GET /api/attendance/shifts?from&to`, `GET /api/attendance/shifts/{id}` | employee | Own shifts (Zurich dates, inclusive, at most 62 days) |
 | `GET/POST /api/admin/employees`, `GET/PUT /api/admin/employees/{id}` | tenant admin | Manage employees of the admin's own tenant |
 | `POST /api/admin/employees/{id}/deactivate`, `.../activate` | tenant admin | Deactivation is refused while the employee is clocked in |
-| `GET /api/admin/shifts?from&to&employeeId` | tenant admin | Shifts of the tenant, optionally for one employee |
+| `GET /api/admin/shifts?from&to&employeeId` | tenant admin | Shifts of the tenant, optionally for one employee. Also lists open shifts that started before `from` (forgotten clock-outs). |
 | `GET /health/live`, `GET /health/ready` | anonymous | Liveness; readiness checks the database only |
 
 Errors are RFC 9457 ProblemDetails with a stable `code`. If the time API can't deliver a valid Europe/Zurich time,
 a punch returns `503` (`time_source_unavailable`, `time_source_invalid` or `time_source_inconsistent`) with
 `Retry-After`, and nothing is recorded. Full contracts: [design section 6](docs/plans/2026-12-04-system-design.md).
+
+Shifts carry two display-only flags for payroll checks, never stored: `isOverdue` (still open after
+`Attendance:OverdueAfterHours`, default 16 h) and `needsReview` (closed, but longer than that limit; probably a
+forgotten clock-out). The web app highlights both.
 
 ## Web app
 

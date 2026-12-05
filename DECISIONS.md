@@ -239,7 +239,8 @@ Smaller decisions made during implementation:
 | Deactivating an employee who is clocked in | Refused with `409 employee_has_open_shift` | A10 |
 | Admin deactivates while the employee's clock-in waits for the time API | The clock-in re-checks `IsActive` right before its insert and is refused (`403`). If the insert still wins, the deactivation sees the open shift afterwards, undoes itself and returns `409 employee_has_open_shift`. No inactive employee is left with a shift they can't close. | `AttendanceService`, `EmployeeAdminService`; unit tests and an API race test |
 | Admin deactivates themselves | Refused with `409 cannot_deactivate_self`, so a tenant can't lock itself out | `EmployeeAdminService` |
-| A deactivated employee still holds a valid cookie | Punches are refused immediately (`403 employee_inactive`); the session ends at the next security-stamp check (1 min) | Use cases re-check `IsActive` |
+| A deactivated employee still holds a valid cookie | Punches are refused immediately (`403 employee_inactive`); the session ends at the next security-stamp check (1 min) | Use cases re-check `IsActive`; API test for the session end |
+| A deactivated admin still holds a valid cookie | Admin endpoints are refused immediately (`403`) | `TenantAdmin` policy re-reads `IsActive`; API test |
 | Admin uses another tenant's employee id | `404 not_found` on every admin endpoint, so the id's existence isn't revealed | Query filters; integration tests on each endpoint |
 | Email already used in another tenant | `409 email_taken`. This reveals that the address exists somewhere (limitation 7.4). | Global unique email |
 | Session expires mid-shift | The next call gets 401, the SPA shows the login page, and the open shift is unaffected | Cookie expiry; SPA unauthorized handler |
@@ -277,7 +278,7 @@ Each item below was left out on purpose. Each can be added without redesigning w
 4. **Email addresses are unique across tenants.** Creating an employee with an address used elsewhere returns `email_taken`, which reveals that the address exists.
 5. **A retry after a lost response gets a 409, not the original success.** The 409 includes the shift, and the SPA shows it as the current state (D6).
 6. **Rate limiting is in memory and per instance.** With several instances, the effective limit multiplies.
-7. **A deactivated employee's existing session lives on for up to 1 minute** for read endpoints. Punching stops immediately.
+7. **A deactivated user's existing session lives on for up to 1 minute,** until the next security-stamp check, and then gets `401`. During that minute only their own read endpoints still work: punches are refused at once (`403 employee_inactive`), and so are admin endpoints, because the `TenantAdmin` policy re-reads `IsActive` on every request (`403 forbidden`).
 8. **Transient database errors are not retried** (section 3). They surface as 500 and the user retries.
 9. **The `Tenant.IsActive` flag** blocks sign-in, but no endpoint or UI changes it yet.
 10. **Overlap protection is in the application, not the database.** A clock-in is checked against the previous clock-out read before the time call. A second device would have to complete a whole clock-in and clock-out during that call to slip past it. A database guarantee would need triggers or locks (rejected in D12).
