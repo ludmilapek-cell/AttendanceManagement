@@ -56,7 +56,7 @@ internal static class AttendanceEndpoints
         {
             ClockInResult.ClockedIn r => TypedResults.Created($"/api/attendance/shifts/{r.Shift.Id}", mapper.ToDto(r.Shift)),
             ClockInResult.AlreadyClockedIn r => ApiProblems.Problem(StatusCodes.Status409Conflict, "already_clocked_in",
-                "You are already clocked in.", extra: new Dictionary<string, object?> { ["openShift"] = mapper.ToDto(r.OpenShift) }),
+                "You are already clocked in.", extra: new Dictionary<string, object?> { ["openShift"] = r.OpenShift is null ? null : mapper.ToDto(r.OpenShift) }),
             ClockInResult.EmployeeInactive => EmployeeInactive(),
             ClockInResult.TimeInconsistent r => TimeInconsistent(
                 () => ApiLog.ClockInBeforePreviousClockOut(Logger(loggerFactory), r.PreviousShiftId)),

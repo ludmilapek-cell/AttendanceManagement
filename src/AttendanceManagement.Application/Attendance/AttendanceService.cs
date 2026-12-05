@@ -47,9 +47,8 @@ public sealed class AttendanceService(IEmployeeRepository employees, IShiftRepos
         return await shifts.AddOpenShiftAsync(shift, CancellationToken.None) switch
         {
             AddShiftResult.Added => new ClockInResult.ClockedIn(shift),
-            _ => new ClockInResult.AlreadyClockedIn(
-                await shifts.FindOpenAsync(employeeId, CancellationToken.None)
-                ?? throw new InvalidOperationException("Open shift disappeared after a uniqueness conflict.")),
+            // Lost the race to another device. Its shift may already be closed again, so the open shift can be null.
+            _ => new ClockInResult.AlreadyClockedIn(await shifts.FindOpenAsync(employeeId, CancellationToken.None)),
         };
     }
 

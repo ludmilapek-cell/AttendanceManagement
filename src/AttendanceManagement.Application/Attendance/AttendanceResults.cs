@@ -11,8 +11,11 @@ public abstract record ClockInResult
 
     public sealed record ClockedIn(Shift Shift) : ClockInResult;
 
-    /// <summary>The employee already has an open shift (also when a concurrent request won the race).</summary>
-    public sealed record AlreadyClockedIn(Shift OpenShift) : ClockInResult;
+    /// <summary>
+    /// The employee already has an open shift, or a concurrent request won the race. <paramref name="OpenShift"/> is
+    /// null when the winning shift was already closed again before it could be read.
+    /// </summary>
+    public sealed record AlreadyClockedIn(Shift? OpenShift) : ClockInResult;
 
     public sealed record EmployeeInactive : ClockInResult;
 

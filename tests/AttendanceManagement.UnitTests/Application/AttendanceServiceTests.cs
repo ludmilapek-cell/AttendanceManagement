@@ -137,6 +137,18 @@ public class AttendanceServiceTests
     }
 
     [Fact]
+    public async Task Losing_the_race_to_a_shift_that_was_already_closed_again_is_a_conflict_not_an_error()
+    {
+        _time.Next.Enqueue(Zurich.Timestamp(2026, 12, 4, 8, 1, 1));
+        _shifts.AddResult = AddShiftResult.OpenShiftExists;
+        _shifts.OpenAfterConflict = null; // the other device clocked in and out before we could re-read
+
+        var result = await _service.ClockInAsync(_employee.Id, default);
+
+        Assert.Null(Assert.IsType<ClockInResult.AlreadyClockedIn>(result).OpenShift);
+    }
+
+    [Fact]
     public async Task The_write_is_not_cancellable_once_a_timestamp_is_held()
     {
         _time.Next.Enqueue(Zurich.Timestamp(2026, 12, 4, 8, 1, 1));
