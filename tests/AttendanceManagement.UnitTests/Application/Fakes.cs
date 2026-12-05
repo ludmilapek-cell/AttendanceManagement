@@ -99,7 +99,8 @@ internal sealed class FakeShiftRepository : IShiftRepository
         return Task.FromResult(SaveResult);
     }
 
-    public Task<IReadOnlyList<Shift>> ListAsync(Guid? employeeId, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
+    public Task<IReadOnlyList<Shift>> ListAsync(
+        Guid? employeeId, DateTimeOffset from, DateTimeOffset to, bool includeOpenFromEarlier, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<Shift>>(Added);
 }
 

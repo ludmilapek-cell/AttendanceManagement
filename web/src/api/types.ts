@@ -10,6 +10,8 @@ export interface Shift {
   isOpen: boolean;
   /** Display-only: open longer than the configured limit. Computed by the server. */
   isOverdue: boolean;
+  /** Display-only: closed but longer than that limit (probably a forgotten clock-out). Check before payroll. */
+  needsReview: boolean;
 }
 
 export interface AdminShift extends Shift {

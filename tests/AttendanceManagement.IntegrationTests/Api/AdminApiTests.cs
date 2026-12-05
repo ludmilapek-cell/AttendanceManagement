@@ -168,4 +168,46 @@ public class AdminApiTests(ApiTestHost host)
         employee.Dispose();
         other.Dispose();
     }
+
+    [Fact]
+    public async Task Admin_shift_list_shows_an_open_shift_that_started_before_the_range()
+    {
+        var (employee, id, _) = await host.NewEmployeeAsync();
+        host.Time.NextValue = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.FromHours(1)); // forgotten clock-out
+        (await employee.PostAsync("/api/attendance/clock-in", null)).Dispose();
+        using var admin = await host.LoginAsync(ApiTestHost.AlpenblickAdmin);
+
+        using var response = await admin.GetAsync($"/api/admin/shifts?from=2026-12-01&to=2026-12-07&employeeId={id}");
+
+        var shift = Assert.Single((await response.JsonAsync()).GetProperty("items").EnumerateArray());
+        Assert.True(shift.GetProperty("isOpen").GetBoolean());
+        Assert.Equal("2026-11-20T08:00:00+01:00", shift.GetProperty("clockInAt").GetString());
+
+        // The employee's own history is by clock-in date only (the open shift is on the status panel).
+        using var own = await employee.GetAsync("/api/attendance/shifts?from=2026-12-01&to=2026-12-07");
+        Assert.Equal(0, (await own.JsonAsync()).GetProperty("items").GetArrayLength());
+        employee.Dispose();
+    }
+
+    [Theory]
+    [InlineData(16 * 60, false)]    // exactly the limit (Attendance:OverdueAfterHours = 16)
+    [InlineData(16 * 60 + 1, true)] // longer: probably a forgotten clock-out, closed later
+    public async Task A_closed_shift_longer_than_the_overdue_limit_needs_review(int minutes, bool expected)
+    {
+        var (employee, id, _) = await host.NewEmployeeAsync();
+        var clockIn = new DateTimeOffset(2026, 11, 20, 6, 0, 0, TimeSpan.FromHours(1));
+        host.Time.NextValue = clockIn;
+        (await employee.PostAsync("/api/attendance/clock-in", null)).Dispose();
+        host.Time.NextValue = clockIn.AddMinutes(minutes);
+        using var clockOut = await employee.PostAsync("/api/attendance/clock-out", null);
+        using var admin = await host.LoginAsync(ApiTestHost.AlpenblickAdmin);
+
+        using var adminList = await admin.GetAsync($"/api/admin/shifts?from=2026-11-20&to=2026-11-20&employeeId={id}");
+
+        Assert.Equal(expected, (await clockOut.JsonAsync()).GetProperty("needsReview").GetBoolean());
+        var shift = Assert.Single((await adminList.JsonAsync()).GetProperty("items").EnumerateArray());
+        Assert.Equal(expected, shift.GetProperty("needsReview").GetBoolean());
+        Assert.False(shift.GetProperty("isOverdue").GetBoolean());
+        employee.Dispose();
+    }
 }

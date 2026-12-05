@@ -7,7 +7,7 @@ import { PunchPanel } from './PunchPanel';
 const clockedOut: AttendanceStatus = { state: 'clockedOut', openShift: null };
 const openShift: Shift = {
   id: 's1', clockInAt: '2026-12-04T08:00:00+01:00', clockInSource: 'timeapi.io',
-  clockOutAt: null, clockOutSource: null, durationSeconds: null, isOpen: true, isOverdue: false,
+  clockOutAt: null, clockOutSource: null, durationSeconds: null, isOpen: true, isOverdue: false, needsReview: false,
 };
 
 afterEach(() => vi.unstubAllGlobals());

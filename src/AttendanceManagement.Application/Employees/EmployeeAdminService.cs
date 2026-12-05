@@ -119,7 +119,10 @@ public sealed class EmployeeAdminService(
         return ChangeEmployeeStateResult.Done;
     }
 
-    /// <summary>Shifts of the tenant (optionally of one employee) with the employees' names, newest first.</summary>
+    /// <summary>
+    /// Shifts of the tenant (optionally of one employee) with the employees' names, newest first. Open shifts that
+    /// started before the range are included, so a forgotten clock-out is never hidden from the admin.
+    /// </summary>
     public async Task<AdminShiftsResult> ListShiftsAsync(Guid? employeeId, ZurichDateRange range, CancellationToken cancellationToken)
     {
         if (employeeId is { } id && await directory.GetAsync(id, cancellationToken) is null)
@@ -128,7 +131,7 @@ public sealed class EmployeeAdminService(
         }
 
         var names = (await directory.ListAsync(includeInactive: true, cancellationToken)).ToDictionary(e => e.Id, e => e.DisplayName);
-        var items = await shifts.ListAsync(employeeId, range.Start, range.End, cancellationToken);
+        var items = await shifts.ListAsync(employeeId, range.Start, range.End, includeOpenFromEarlier: true, cancellationToken);
         return new AdminShiftsResult.Found(items.Select(s => (s, names.GetValueOrDefault(s.EmployeeId, "?"))).ToList());
     }
 

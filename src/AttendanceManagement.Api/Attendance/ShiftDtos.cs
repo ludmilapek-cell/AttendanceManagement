@@ -12,7 +12,8 @@ public sealed record ShiftDto(
     string? ClockOutSource,
     long? DurationSeconds,
     bool IsOpen,
-    bool IsOverdue);
+    bool IsOverdue,
+    bool NeedsReview);
 
 public sealed record AdminShiftDto(
     Guid Id,
@@ -24,7 +25,8 @@ public sealed record AdminShiftDto(
     string? ClockOutSource,
     long? DurationSeconds,
     bool IsOpen,
-    bool IsOverdue);
+    bool IsOverdue,
+    bool NeedsReview);
 
 /// <summary>
 /// Maps shifts to DTOs. <see cref="ShiftDto.IsOverdue"/> needs "now": it uses the injected
@@ -40,7 +42,8 @@ public sealed class ShiftMapper(TimeProvider timeProvider, IOptions<AttendanceOp
         shift.ClockOutSource,
         DurationSeconds(shift),
         shift.IsOpen,
-        IsOverdue(shift));
+        IsOverdue(shift),
+        NeedsReview(shift));
 
     public AdminShiftDto ToAdminDto(Shift shift, string employeeName) => new(
         shift.Id,
@@ -52,9 +55,17 @@ public sealed class ShiftMapper(TimeProvider timeProvider, IOptions<AttendanceOp
         shift.ClockOutSource,
         DurationSeconds(shift),
         shift.IsOpen,
-        IsOverdue(shift));
+        IsOverdue(shift),
+        NeedsReview(shift));
 
     private static long? DurationSeconds(Shift shift) => shift.Duration is { } d ? (long)d.TotalSeconds : null;
+
+    /// <summary>
+    /// A closed shift longer than the overdue limit: probably a forgotten clock-out closed later, to be checked
+    /// before payroll. Computed from the two instants only (no "now"); display-only, never persisted.
+    /// </summary>
+    private bool NeedsReview(Shift shift) =>
+        shift.Duration is { } duration && duration > TimeSpan.FromHours(options.Value.OverdueAfterHours);
 
     private bool IsOverdue(Shift shift) =>
         shift.IsOpen && timeProvider.GetUtcNow() - shift.ClockInAt > TimeSpan.FromHours(options.Value.OverdueAfterHours);

@@ -90,7 +90,7 @@ public sealed class AttendanceService(IEmployeeRepository employees, IShiftRepos
         shifts.FindOpenAsync(employeeId, cancellationToken);
 
     public Task<IReadOnlyList<Shift>> ListShiftsAsync(Guid? employeeId, ZurichDateRange range, CancellationToken cancellationToken) =>
-        shifts.ListAsync(employeeId, range.Start, range.End, cancellationToken);
+        shifts.ListAsync(employeeId, range.Start, range.End, includeOpenFromEarlier: false, cancellationToken);
 
     /// <summary>One shift of the employee, or null (also for other employees' or tenants' shifts).</summary>
     public async Task<Shift?> FindShiftAsync(Guid employeeId, Guid shiftId, CancellationToken cancellationToken) =>

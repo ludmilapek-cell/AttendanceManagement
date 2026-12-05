@@ -27,8 +27,13 @@ public interface IShiftRepository
     /// </summary>
     Task<SaveShiftResult> SaveClosedShiftAsync(Shift shift, CancellationToken cancellationToken);
 
-    /// <summary>Shifts whose clock-in is in [<paramref name="from"/>, <paramref name="to"/>), newest first.</summary>
-    Task<IReadOnlyList<Shift>> ListAsync(Guid? employeeId, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken);
+    /// <summary>
+    /// Shifts whose clock-in is in [<paramref name="from"/>, <paramref name="to"/>), newest first. With
+    /// <paramref name="includeOpenFromEarlier"/>, also open shifts that started before <paramref name="from"/>
+    /// (forgotten clock-outs that are still running during the range).
+    /// </summary>
+    Task<IReadOnlyList<Shift>> ListAsync(
+        Guid? employeeId, DateTimeOffset from, DateTimeOffset to, bool includeOpenFromEarlier, CancellationToken cancellationToken);
 }
 
 public enum AddShiftResult

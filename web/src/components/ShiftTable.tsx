@@ -24,7 +24,7 @@ export function ShiftTable({ shifts, showEmployee = false }: Props) {
       </thead>
       <tbody>
         {shifts.map((s) => (
-          <tr key={s.id} className={s.isOverdue ? 'overdue' : undefined}>
+          <tr key={s.id} className={s.isOverdue || s.needsReview ? 'overdue' : undefined}>
             {showEmployee && <td>{'employeeName' in s ? s.employeeName : ''}</td>}
             <td>{formatDateTime(s.clockInAt)}</td>
             <td>
@@ -34,7 +34,14 @@ export function ShiftTable({ shifts, showEmployee = false }: Props) {
                 formatDateTime(s.clockOutAt)
               )}
             </td>
-            <td className="num">{formatDuration(s.durationSeconds)}</td>
+            <td className="num">
+              {formatDuration(s.durationSeconds)}
+              {s.needsReview && (
+                <span className="badge warn" title="Unusually long shift, probably a forgotten clock-out. Check before payroll.">
+                  Check
+                </span>
+              )}
+            </td>
           </tr>
         ))}
       </tbody>

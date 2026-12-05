@@ -62,9 +62,9 @@ The H1 check is the backstop for any stale time that gets through.
 
 **Changes:**
 
-1. **Admin shift list:** returns shifts with `ClockInAt` in the range **plus every open shift** of the tenant (or of the filtered employee), whatever its start. The employee's own list is unchanged; their open shift is always on the status panel.
+1. **Admin shift list:** returns shifts with `ClockInAt` in the range **plus every open shift that started before the range** (of the tenant, or of the filtered employee). Open shifts that started after the range belong to a later period and stay out. The employee's own list is unchanged; their open shift is always on the status panel.
 2. **`needsReview`** on shift DTOs (display-only, never persisted, like `isOverdue` in D11): true for a closed shift whose duration exceeds `Attendance:OverdueAfterHours`. Computed from instants, so no "now" is needed.
-3. **Web:** the shift table highlights `needsReview` rows like overdue ones, with the label "Check: longer than N h".
+3. **Web:** the shift table highlights `needsReview` rows like overdue ones, with a "Check" badge and a tooltip. (The UI doesn't know the configured limit, so the label names no number.)
 
 ## Tests
 

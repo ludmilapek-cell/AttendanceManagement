@@ -171,13 +171,33 @@ public class ShiftPersistenceTests(SqlServerDatabase database)
         var from = Zurich.At(2026, 12, 2, 0, 0, 1).Value;
         var to = Zurich.At(2026, 12, 3, 8, 0, 1).Value; // exclusive: the 3 Dec 08:00 shift is out
 
-        var forEmployee = await repository.ListAsync(tenant.EmployeeId, from, to, default);
-        var forTenant = await repository.ListAsync(null, from, to, default);
+        var forEmployee = await repository.ListAsync(tenant.EmployeeId, from, to, includeOpenFromEarlier: false, default);
+        var forTenant = await repository.ListAsync(null, from, to, includeOpenFromEarlier: false, default);
 
         Assert.Equal([Zurich.At(2026, 12, 2, 8, 0, 1).Value], forEmployee.Select(s => s.ClockInAt));
         Assert.Equal(
             [Zurich.At(2026, 12, 2, 9, 0, 1).Value, Zurich.At(2026, 12, 2, 8, 0, 1).Value],
             forTenant.Select(s => s.ClockInAt));
+    }
+
+    [Fact]
+    public async Task List_can_include_open_shifts_that_started_before_the_range_but_not_after_it()
+    {
+        var tenant = await database.CreateTenantAsync(employeeCount: 3);
+        await OpenShiftAsync(tenant, Zurich.At(2026, 11, 20, 8, 0, 1), tenant.EmployeeIds[0]); // forgotten clock-out
+        await CloseAsync(tenant, tenant.EmployeeIds[1], Zurich.At(2026, 11, 20, 8, 0, 1), Zurich.At(2026, 11, 20, 16, 0, 1));
+        await OpenShiftAsync(tenant, Zurich.At(2026, 12, 10, 8, 0, 1), tenant.EmployeeIds[2]); // after the range
+        await using var db = database.CreateContext(tenant.TenantId);
+        var repository = new ShiftRepository(db);
+        var from = Zurich.At(2026, 12, 1, 0, 0, 1).Value;
+        var to = Zurich.At(2026, 12, 8, 0, 0, 1).Value;
+
+        var withOpen = await repository.ListAsync(null, from, to, includeOpenFromEarlier: true, default);
+        var withoutOpen = await repository.ListAsync(null, from, to, includeOpenFromEarlier: false, default);
+
+        var open = Assert.Single(withOpen);
+        Assert.Equal(tenant.EmployeeIds[0], open.EmployeeId);
+        Assert.Empty(withoutOpen);
     }
 
     private async Task<Guid> OpenShiftAsync(TestTenant tenant, AttendanceManagement.Domain.Time.ZurichTimestamp clockIn, Guid? employeeId = null)

@@ -64,9 +64,11 @@ internal sealed class ShiftRepository(AttendanceDbContext db) : IShiftRepository
     }
 
     public async Task<IReadOnlyList<Shift>> ListAsync(
-        Guid? employeeId, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
+        Guid? employeeId, DateTimeOffset from, DateTimeOffset to, bool includeOpenFromEarlier, CancellationToken cancellationToken)
     {
-        var query = db.Shifts.AsNoTracking().Where(s => s.ClockInAt >= from && s.ClockInAt < to);
+        var query = includeOpenFromEarlier
+            ? db.Shifts.AsNoTracking().Where(s => (s.ClockInAt >= from || s.ClockOutAt == null) && s.ClockInAt < to)
+            : db.Shifts.AsNoTracking().Where(s => s.ClockInAt >= from && s.ClockInAt < to);
         if (employeeId is { } id)
         {
             query = query.Where(s => s.EmployeeId == id);
