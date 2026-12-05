@@ -56,6 +56,69 @@ public class FailoverZurichTimeSourceTests
     }
 
     [Fact]
+    public async Task Both_providers_are_asked_for_an_uncached_time()
+    {
+        var primary = Failing();
+        var secondary = SecondaryOk();
+        using var harness = new TimeSourceHarness(primary, secondaryHandler: secondary);
+
+        await harness.TimeSource.GetCurrentAsync(CancellationToken.None);
+
+        foreach (var request in new[] { primary.LastRequest!, secondary.LastRequest! })
+        {
+            Assert.True(request.Headers.CacheControl is { NoCache: true, NoStore: true });
+            Assert.Contains(request.Headers.Pragma, p => p.Name == "no-cache");
+        }
+    }
+
+    [Fact]
+    public async Task A_cached_primary_response_is_invalid_and_fails_over_to_the_secondary()
+    {
+        var primary = new FakeHttpHandler(async (_, _) =>
+        {
+            var response = await FakeHttpHandler.Json(TimeSourceHarness.ZoneJson());
+            response.Headers.Age = TimeSpan.FromSeconds(30);
+            return response;
+        });
+        var secondary = SecondaryOk();
+        using var harness = new TimeSourceHarness(primary, secondaryHandler: secondary);
+
+        var ts = await harness.TimeSource.GetCurrentAsync(CancellationToken.None);
+
+        Assert.Equal("time.now", ts.Source);
+        Assert.Equal(1, primary.Calls); // an invalid payload is not retried
+        Assert.Contains(harness.Logs.Entries, e => e.EventId.Id == 1006 && e.Message.Contains("cached response", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_cached_response_from_the_secondary_is_refused_too()
+    {
+        var secondary = new FakeHttpHandler(async (_, _) =>
+        {
+            var response = await FakeHttpHandler.Json(TimeSourceHarness.NowJson());
+            response.Headers.Age = TimeSpan.FromSeconds(1);
+            return response;
+        });
+        using var harness = new TimeSourceHarness(Failing(), secondaryHandler: secondary);
+
+        await Assert.ThrowsAnyAsync<TimeSourceException>(() => harness.TimeSource.GetCurrentAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_response_with_age_zero_is_fresh_and_accepted()
+    {
+        var primary = new FakeHttpHandler(async (_, _) =>
+        {
+            var response = await FakeHttpHandler.Json(TimeSourceHarness.ZoneJson());
+            response.Headers.Age = TimeSpan.Zero;
+            return response;
+        });
+        using var harness = new TimeSourceHarness(primary, secondaryHandler: SecondaryOk());
+
+        Assert.Equal("timeapi.io", (await harness.TimeSource.GetCurrentAsync(CancellationToken.None)).Source);
+    }
+
+    [Fact]
     public async Task While_the_primary_circuit_is_open_punches_go_straight_to_the_secondary()
     {
         var primary = Failing();

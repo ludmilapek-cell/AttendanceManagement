@@ -60,6 +60,10 @@ public static class TimeSourceServiceCollectionExtensions
             client.BaseAddress = select(Settings(sp)).BaseUrl;
             client.Timeout = Timeout.InfiniteTimeSpan; // the resilience pipeline owns all timeouts
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            // "Now" must never come from a cache (CDN, proxy): ask every hop to go to the origin.
+            client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+            client.DefaultRequestHeaders.Pragma.Add(new NameValueHeaderValue("no-cache"));
         });
 
         // Never write request/response header values to the logs.

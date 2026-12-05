@@ -37,6 +37,12 @@ internal abstract class ExternalTimeClient(HttpClient httpClient, ExternalTimeEn
                 throw Unavailable($"HTTP {(int)response.StatusCode}", stopwatch);
             }
 
+            // A cache that ignored no-cache would serve an old, internally consistent time: never accept it.
+            if (response.Headers.Age is { } age && age > TimeSpan.Zero)
+            {
+                throw Invalid($"cached response (Age {age.TotalSeconds:0} s)", stopwatch);
+            }
+
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!TryParse(body, out var timestamp, out var reason))
             {
