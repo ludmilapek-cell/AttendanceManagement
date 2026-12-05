@@ -15,7 +15,7 @@ export function formatTime(iso: string): string {
 }
 
 /**
- * Formats a duration as `h:mm:ss`, exact to the second (e.g. `8:30:00`, `0:01:51`, `26:05:09`).
+ * Formats a duration as `hh:mm:ss`, exact to the second (e.g. `08:30:00`, `00:01:51`, `126:05:09`).
  * The server computes durations from instants (DST-safe); this only formats them.
  */
 export function formatDuration(seconds: number | null): string {
@@ -24,5 +24,5 @@ export function formatDuration(seconds: number | null): string {
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }

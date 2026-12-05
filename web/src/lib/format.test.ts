@@ -12,12 +12,13 @@ describe('format', () => {
     expect(formatDateTime(null)).toBe('—');
   });
 
-  it('formats durations as h:mm:ss, exact to the second', () => {
+  it('formats durations as hh:mm:ss, exact to the second', () => {
     expect(formatDuration(null)).toBe('—');
-    expect(formatDuration(0)).toBe('0:00:00');
-    expect(formatDuration(111)).toBe('0:01:51');
-    expect(formatDuration(9 * 3600)).toBe('9:00:00');
-    expect(formatDuration(8.5 * 3600 + 7)).toBe('8:30:07');
+    expect(formatDuration(0)).toBe('00:00:00');
+    expect(formatDuration(111)).toBe('00:01:51');
+    expect(formatDuration(9 * 3600)).toBe('09:00:00');
+    expect(formatDuration(8.5 * 3600 + 7)).toBe('08:30:07');
     expect(formatDuration(26 * 3600 + 5 * 60 + 9)).toBe('26:05:09'); // totals can exceed a day
+    expect(formatDuration(126 * 3600)).toBe('126:00:00'); // and 99 hours
   });
 });

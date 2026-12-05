@@ -38,7 +38,7 @@ describe('PunchPanel', () => {
 
     await user.click(screen.getByRole('button', { name: 'Clock out' }));
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Clocked out at 16:30:00. Shift duration: 8:30:00.');
+    expect(await screen.findByRole('status')).toHaveTextContent('Clocked out at 16:30:00. Shift duration: 08:30:00.');
     expect(fetchMock.mock.calls[0]![0]).toBe('/api/attendance/clock-out');
   });
 

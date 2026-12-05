@@ -19,7 +19,7 @@ export function ShiftTable({ shifts, showEmployee = false }: Props) {
           {showEmployee && <th>Employee</th>}
           <th>Clock in</th>
           <th>Clock out</th>
-          <th className="num">Duration (h:mm:ss)</th>
+          <th className="num">Duration (hh:mm:ss)</th>
         </tr>
       </thead>
       <tbody>
