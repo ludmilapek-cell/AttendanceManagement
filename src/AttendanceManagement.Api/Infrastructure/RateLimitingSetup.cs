@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
-using AttendanceManagement.Api.Attendance;
 using AttendanceManagement.Api.Auth;
 using AttendanceManagement.Api.Errors;
 using Microsoft.AspNetCore.RateLimiting;
@@ -27,11 +26,11 @@ internal static class RateLimitingSetup
 
         services.AddRateLimiter(options =>
         {
-            options.AddPolicy(AttendanceEndpoints.PunchRateLimitPolicy, http => RateLimitPartition.GetFixedWindowLimiter(
+            options.AddPolicy(RateLimitPolicies.Punch, http => RateLimitPartition.GetFixedWindowLimiter(
                 http.User.Identity?.IsAuthenticated == true ? http.User.GetUserId().ToString() : "anonymous",
                 _ => FixedWindow(punch)));
 
-            options.AddPolicy(AuthEndpoints.LoginRateLimitPolicy, http => RateLimitPartition.GetFixedWindowLimiter(
+            options.AddPolicy(RateLimitPolicies.Login, http => RateLimitPartition.GetFixedWindowLimiter(
                 http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                 _ => FixedWindow(login)));
 

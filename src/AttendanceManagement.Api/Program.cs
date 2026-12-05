@@ -1,4 +1,3 @@
-using AttendanceManagement.Api.Admin;
 using AttendanceManagement.Api.Attendance;
 using AttendanceManagement.Api.Auth;
 using AttendanceManagement.Api.Errors;
@@ -25,6 +24,10 @@ builder.Services.AddApiRateLimiting(builder.Configuration);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.Configure<AttendanceOptions>(builder.Configuration.GetSection(AttendanceOptions.SectionName));
 builder.Services.AddSingleton<ShiftMapper>();
+
+// Controllers (design D16). Binding errors use the same ProblemDetails contract as the rest of the API.
+builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
+    options.InvalidModelStateResponseFactory = ApiProblems.InvalidModelState);
 
 builder.Services.AddScoped<AttendanceService>();
 builder.Services.AddScoped<EmployeeAdminService>();
@@ -57,9 +60,7 @@ app.UseRateLimiter();
 
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = r => r.Tags.Contains("ready") }).AllowAnonymous();
-app.MapAuthEndpoints();
-app.MapAttendanceEndpoints();
-app.MapAdminEndpoints();
+app.MapControllers();
 
 // Client-side routes such as /admin/employees get the SPA. /api and /health are excluded so that unknown API
 // routes still answer 401/404 instead of HTML.

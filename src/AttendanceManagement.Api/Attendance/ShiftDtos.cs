@@ -15,6 +15,11 @@ public sealed record ShiftDto(
     bool IsOverdue,
     bool NeedsReview);
 
+/// <summary>Response of <c>GET /api/attendance/status</c>: <c>clockedIn</c> or <c>clockedOut</c>.</summary>
+public sealed record StatusResponse(string State, ShiftDto? OpenShift);
+
+public sealed record ShiftsResponse(IReadOnlyList<ShiftDto> Items);
+
 public sealed record AdminShiftDto(
     Guid Id,
     Guid EmployeeId,
