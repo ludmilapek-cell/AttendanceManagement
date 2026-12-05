@@ -152,6 +152,74 @@ public class AttendanceApiTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shift_of_another_employee_or_another_tenant_is_not_found()
+    {
+        var (owner, _, _) = await _host.NewEmployeeAsync();
+        using var clockIn = await owner.PostAsync("/api/attendance/clock-in", null);
+        var location = clockIn.Headers.Location;
+        var (colleague, _, _) = await _host.NewEmployeeAsync();                         // same tenant
+        var (stranger, _, _) = await _host.NewEmployeeAsync(ApiTestHost.SeeblickAdmin); // other tenant
+
+        using var own = await owner.GetAsync(location);
+        using var byColleague = await colleague.GetAsync(location);
+        using var byStranger = await stranger.GetAsync(location);
+
+        Assert.Equal(HttpStatusCode.OK, own.StatusCode);
+        await byColleague.AssertProblemAsync(HttpStatusCode.NotFound, "not_found");
+        await byStranger.AssertProblemAsync(HttpStatusCode.NotFound, "not_found");
+        owner.Dispose();
+        colleague.Dispose();
+        stranger.Dispose();
+    }
+
+    [Theory]
+    [InlineData("2026-10-24T22:00:00+02:00", "2026-10-25T06:00:00+01:00", "2026-10-24", 9 * 3600)] // clocks go back
+    [InlineData("2027-03-27T22:00:00+01:00", "2027-03-28T06:00:00+02:00", "2027-03-27", 7 * 3600)] // clocks go forward
+    public async Task Night_shifts_across_a_DST_change_are_paid_by_elapsed_time(string clockIn, string clockOut, string day, long seconds)
+    {
+        var (client, _, _) = await _host.NewEmployeeAsync();
+        _host.Time.NextValue = DateTimeOffset.Parse(clockIn, System.Globalization.CultureInfo.InvariantCulture);
+        (await client.PostAsync("/api/attendance/clock-in", null)).Dispose();
+        _host.Time.NextValue = DateTimeOffset.Parse(clockOut, System.Globalization.CultureInfo.InvariantCulture);
+
+        using var closed = await client.PostAsync("/api/attendance/clock-out", null);
+        using var list = await client.GetAsync($"/api/attendance/shifts?from={day}&to={day}");
+
+        var shift = await closed.JsonAsync();
+        Assert.Equal(seconds, shift.GetProperty("durationSeconds").GetInt64());
+        Assert.Equal(clockIn, shift.GetProperty("clockInAt").GetString());
+        Assert.Equal(clockOut, shift.GetProperty("clockOutAt").GetString());
+        Assert.Equal(seconds, Assert.Single((await list.JsonAsync()).GetProperty("items").EnumerateArray()).GetProperty("durationSeconds").GetInt64());
+        client.Dispose();
+    }
+
+    [Fact]
+    public async Task In_the_repeated_hour_shifts_are_ordered_and_checked_by_instant_not_by_wall_clock()
+    {
+        var (client, _, _) = await _host.NewEmployeeAsync();
+        async Task PunchAsync(string path, string at)
+        {
+            _host.Time.NextValue = DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture);
+            using var response = await client.PostAsync(path, null);
+            Assert.True(response.IsSuccessStatusCode, $"{path} at {at}: {(int)response.StatusCode}");
+        }
+
+        // 2026-10-25: 02:00–03:00 happens twice (+02:00, then +01:00).
+        await PunchAsync("/api/attendance/clock-in", "2026-10-25T02:30:00+02:00");
+        await PunchAsync("/api/attendance/clock-out", "2026-10-25T02:45:00+02:00");
+        // Earlier on the wall clock, but 25 minutes later in time: not an overlap.
+        await PunchAsync("/api/attendance/clock-in", "2026-10-25T02:10:00+01:00");
+        await PunchAsync("/api/attendance/clock-out", "2026-10-25T02:40:00+01:00");
+
+        using var list = await client.GetAsync("/api/attendance/shifts?from=2026-10-25&to=2026-10-25");
+
+        var items = (await list.JsonAsync()).GetProperty("items").EnumerateArray().ToList();
+        Assert.Equal(["2026-10-25T02:10:00+01:00", "2026-10-25T02:30:00+02:00"], items.Select(i => i.GetProperty("clockInAt").GetString()));
+        Assert.Equal([1800L, 900L], items.Select(i => i.GetProperty("durationSeconds").GetInt64()));
+        client.Dispose();
+    }
+
+    [Fact]
     public async Task Ten_parallel_clock_ins_create_exactly_one_shift()
     {
         var (client, _, _) = await _host.NewEmployeeAsync();
