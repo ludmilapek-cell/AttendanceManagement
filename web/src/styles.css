@@ -57,5 +57,8 @@ td.actions { display: flex; gap: 0.4rem; justify-content: flex-end; }
 .notice.error { background: #fde8e8; color: var(--accent); }
 .muted { color: #6b7685; }
 .center { text-align: center; }
-.login { display: grid; place-items: center; min-height: 100vh; margin: 0 auto; }
+.login { display: grid; place-items: center; align-content: center; gap: 1rem; min-height: 100vh; margin: 0 auto; }
 .login form { display: grid; gap: 0.9rem; width: min(360px, 90vw); }
+.attribution { text-align: center; font-size: 0.8rem; color: #6b7685; padding: 1rem 0 1.5rem; }
+.attribution a { color: inherit; }
+.login .attribution { padding-top: 0; }

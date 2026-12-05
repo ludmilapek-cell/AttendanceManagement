@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Navigate } from 'react-router';
 import { errorMessage } from '../api/messages';
 import { useAuth } from '../auth/AuthContext';
+import { TimeAttribution } from '../components/TimeAttribution';
 
 export function LoginPage() {
   const { me, login } = useAuth();
@@ -41,6 +42,7 @@ export function LoginPage() {
         {error && <p className="notice error" role="alert">{error}</p>}
         <button type="submit" disabled={pending}>{pending ? 'Signing in…' : 'Sign in'}</button>
       </form>
+      <TimeAttribution />
     </main>
   );
 }

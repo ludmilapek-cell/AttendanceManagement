@@ -1,5 +1,6 @@
 import { NavLink, Outlet } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
+import { TimeAttribution } from './TimeAttribution';
 
 export function Layout() {
   const { me, isAdmin, logout } = useAuth();
@@ -20,6 +21,7 @@ export function Layout() {
       <main>
         <Outlet />
       </main>
+      <TimeAttribution />
     </>
   );
 }
