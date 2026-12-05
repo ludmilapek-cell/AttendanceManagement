@@ -14,11 +14,15 @@ export function formatTime(iso: string): string {
   return time.format(new Date(iso));
 }
 
-/** The server computes durations from instants (DST-safe); this only formats them. */
+/**
+ * Formats a duration as `h:mm:ss`, exact to the second (e.g. `8:30:00`, `0:01:51`, `26:05:09`).
+ * The server computes durations from instants (DST-safe); this only formats them.
+ */
 export function formatDuration(seconds: number | null): string {
   if (seconds === null) return '—';
-  const minutes = Math.floor(seconds / 60);
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return h > 0 ? `${h} h ${String(m).padStart(2, '0')} min` : `${m} min`;
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
